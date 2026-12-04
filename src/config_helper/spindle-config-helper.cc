@@ -1518,8 +1518,9 @@ int main(int argc, char *argv[])
    std::string errmsg;
 
    // Call Spindle's config parser to get defaults
-   // Pass false for inExecutable since we're not the spindle launcher
-   if (!gatherAllConfigInfo(modified_argc, modified_argv, false, confmap, errmsg)) {
+   // Pass false for inExecutable since we're not the spindle launcher.  The final false stops it from
+   // demanding a spindle.conf: this program exists to create one.
+   if (!gatherAllConfigInfo(modified_argc, modified_argv, false, confmap, errmsg, false)) {
       std::cerr << "Error: " << errmsg << std::endl;
       free(dummy_app);
       free(dummy_sep);

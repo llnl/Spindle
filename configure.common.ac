@@ -450,6 +450,18 @@ AS_IF([test "x$enable_crash_dedup" = xyes],
   [AC_DEFINE([CRASH_DEDUP_ENABLED_BY_DEFAULT], [1],
              [Enable --crash-dedup by default])])
 
+AC_ARG_ENABLE([require-config-file],
+  [AS_HELP_STRING([--disable-require-config-file],
+     [Do not require that a spindle.conf file exists.  By default Spindle exits with an error unless
+      $sysconfdir/spindle/spindle.conf or $HOME/.spindle/spindle.conf exists (it may be empty).
+      See INSTALL, section 6.])],
+  [enable_require_config_file=$enableval],
+  [enable_require_config_file=yes])
+
+AS_IF([test "x$enable_require_config_file" = xyes],
+  [AC_DEFINE([REQUIRE_CONFIG_FILE], [1],
+             [Spindle refuses to run unless a spindle.conf file exists])])
+
 AC_ARG_WITH(gcrypt-dir,
             [AS_HELP_STRING([--with-gcrypt-dir=DIR],[Look in DIR for gcrypt installation])],
             [GCRYPT_CFLAGS="-I${withval}/include";GCRYPT_LIBS="-L${withval}/lib"],)

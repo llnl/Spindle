@@ -865,6 +865,7 @@ enable_sec_keydir
 enable_sec_launchmon
 enable_sec_none
 enable_crash_dedup
+enable_require_config_file
 with_gcrypt_dir
 with_munge_dir
 with_glibc_be_dir
@@ -1556,6 +1557,12 @@ Optional Features:
                           for connections
   --enable-sec-none       Disable security authentication of connections
   --enable-crash-dedup    Enable --crash-dedup by default (default: disabled)
+  --disable-require-config-file
+                          Do not require that a spindle.conf file exists. By
+                          default Spindle exits with an error unless
+                          $sysconfdir/spindle/spindle.conf or
+                          $HOME/.spindle/spindle.conf exists (it may be
+                          empty). See INSTALL, section 6.
   --enable-remap-pageone  Controls mmap behavior when replacing executables.
                           Should be false on older linux systems
   --enable-slurm          Enable support for the SLURM job launcher
@@ -17593,6 +17600,20 @@ fi
 if test "x$enable_crash_dedup" = xyes; then :
 
 $as_echo "#define CRASH_DEDUP_ENABLED_BY_DEFAULT 1" >>confdefs.h
+
+fi
+
+# Check whether --enable-require-config-file was given.
+if test "${enable_require_config_file+set}" = set; then :
+  enableval=$enable_require_config_file; enable_require_config_file=$enableval
+else
+  enable_require_config_file=yes
+fi
+
+
+if test "x$enable_require_config_file" = xyes; then :
+
+$as_echo "#define REQUIRE_CONFIG_FILE 1" >>confdefs.h
 
 fi
 

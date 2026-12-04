@@ -159,11 +159,16 @@ spindle-config-helper \-\-config-help
 .fi
 .SH FILES
 .TP
-.I /etc/spindle.conf
-System-wide Spindle configuration file.
+.I $PREFIX/etc/spindle/spindle.conf
+System-wide Spindle configuration file (more exactly
+.IR $sysconfdir/spindle/spindle.conf ).
 .TP
 .I ~/.spindle/spindle.conf
 Per-user Spindle configuration file (recommended location).
+.PP
+Spindle will not run unless at least one of these two files exists; an empty file is enough (see
+.BR spindle (1)).
+This program does not need one, since it is what creates it.
 .TP
 .I /proc/mounts
 Used to detect filesystem mount points and types.

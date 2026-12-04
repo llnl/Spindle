@@ -13,7 +13,7 @@ of the following to configure:
 3) Specify a start-up mechanism that works on your cluster
 4) Specify a back-end local storage location
 5) Optionally specify any misc tuning options
-6) Per-user configuration
+6) A spindle.conf configuration file (required to run)
 
 You can run 'configure --help' to see all of Spindle's configuration
 options, though most of these can be left as defaults.  Here's some
@@ -203,14 +203,37 @@ about:
     It's usually okay to leave these at their default values (port
     range 21940-21964), unless there happens to be a conflict.
 
-6) Runtime configuration
+6) A spindle.conf configuration file (required to run)
 
-Spindle's behavior can be modified at runtime in several ways, listed
-  in order of increasing precedence:
+Spindle needs site-specific settings that it cannot work out for itself
+(which directories are node-local, where Python lives, and so on), so a
+configuration file named spindle.conf is REQUIRED.  Unless Spindle was
+configured with --disable-require-config-file (see below), it refuses to
+run, with an error that names the paths it searched, if it cannot find one.
+The file may be empty; an empty file means "use Spindle's defaults".
 
-  a) /etc/spindle.conf or $PREFIX/etc/spindle.conf
-  b) $HOME/.spindle/spindle.conf
-  c) Command line
+Spindle looks for spindle.conf in two places, and only one of them has
+to exist.  If both exist, both are read and the user file wins:
+
+  a) $PREFIX/etc/spindle/spindle.conf   (the system file; $PREFIX is
+       the --prefix given to configure, or more exactly
+       $sysconfdir/spindle, where sysconfdir defaults to $PREFIX/etc)
+  b) $HOME/.spindle/spindle.conf        (the user file)
+
+Spindle's own installation does not create either file, so after
+'make install' you must create one before Spindle will run.  The
+simplest start is an empty user file:
+
+    mkdir -p ~/.spindle && touch ~/.spindle/spindle.conf
+
+Settings are applied in this order, with later ones overriding earlier
+ones: Spindle's built-in defaults, the system file, the user file, then
+the command line.  These checks are made after the command line is read,
+so 'spindle --help', '--usage' and '--version' work without a file.
+
+If you do not want this check (for example, in a test build or a
+container where everything is passed on the command line), configure
+Spindle with --disable-require-config-file.
 
 For a complete list of command-line options, run ./spindle --usage.
 
