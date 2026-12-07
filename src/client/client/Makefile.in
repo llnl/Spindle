@@ -191,10 +191,10 @@ am__depfiles_remade = $(top_builddir)/../utils/$(DEPDIR)/getcpu.Plo \
 	./$(DEPDIR)/adjust_argv.Plo ./$(DEPDIR)/client.Plo \
 	./$(DEPDIR)/exec_util.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept.Plo \
+	./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo \
-	./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo \
 	./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo \
@@ -535,10 +535,10 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/client.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/exec_util.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo@am__quote@ # am--include-marker
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo@am__quote@ # am--include-marker
@@ -807,10 +807,10 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/client.Plo
 	-rm -f ./$(DEPDIR)/exec_util.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept.Plo
+	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo
-	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo
@@ -879,10 +879,10 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/client.Plo
 	-rm -f ./$(DEPDIR)/exec_util.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept.Plo
+	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo
-	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo
