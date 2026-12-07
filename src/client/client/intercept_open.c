@@ -410,6 +410,35 @@ static int is_task_maps(const char *s) {
    return is_pid_maps(t + 6);
 }
 
+static pid_t cached_pid = 0;
+static char cached_path[4096];
+static uint64_t cached_checksum = 0;
+
+static int calc_proc_pid_maps_checksum(pid_t pid, uint64_t *checksum) {
+   char buffer[128];
+   int fd, result, i;
+   snprintf(buffer, 128, "/proc/%d/maps", (int) pid);
+   fd = open(buffer, O_RDONLY);
+   if (fd == -1) {
+      close(fd);
+      return -1;
+   }
+
+   *checksum = 14695981039346656037ULL;
+   for (;;) {
+      result = read(fd, buffer, sizeof(buffer));
+      if (result == 0)
+         return 0;
+      if (result == -1) {
+         return -1;
+      }
+      for (i = 0; i < result; i++) {
+         *checksum ^= (uint8_t)(buffer[i]);
+         *checksum *= 1099511628211ULL;
+      }
+   }
+}
+
 static int handle_proc_pid_maps_open(const char *path, char **newpath)
 {
    size_t len;
@@ -417,8 +446,9 @@ static int handle_proc_pid_maps_open(const char *path, char **newpath)
    int query_result;
    const char *centerpart;
    char result_file[MAX_PATH_LEN+1];
+   int chk_result = -1;
+   uint64_t checksum = 0;
 
-   
    if (strncmp("/proc/", path, 6) != 0)
       return 0;
    len = strlen(path);
@@ -442,15 +472,30 @@ static int handle_proc_pid_maps_open(const char *path, char **newpath)
       return 0;
    }
 
+   chk_result = calc_proc_pid_maps_checksum(pid, &checksum);
+   if (chk_result != -1 && pid == cached_pid && checksum == cached_checksum) {
+      *newpath = spindle_strdup(cached_path);
+      return 1;
+   }
+
    debug_printf2("Requesting /proc/maps redirection of pid %d for file %s\n", pid, path);
    query_result = send_procmaps_query(ldcsid, pid, result_file);
    if (query_result == -1) {
+      cached_pid = 0;
+      cached_checksum = 0;
       debug_printf2("Problem while communicating with server. Not redirecting /proc/maps open of %s\n", path);
       return 0;
    }
    if (*result_file == '\0') {
+      cached_pid = 0;
+      cached_checksum = 0;
       debug_printf2("Server instructed us to self open /proc/maps file %s\n", path);
       return 0;
+   }
+   if (chk_result != -1) {
+      cached_pid = pid;
+      cached_checksum = checksum;
+      strncpy(cached_path, result_file, sizeof(cached_path));
    }
    *newpath = spindle_strdup(result_file);
    debug_printf2("Redirected /proc/maps of pid %d for file %s to file %s\n", pid, path, *newpath);
