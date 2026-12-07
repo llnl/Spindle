@@ -93,6 +93,7 @@ struct ldcs_client_struct
   int                  is_stat;
   int                  is_lstat;   
   int                  is_loader;
+  int                  is_dirlist;
   int                  is_dso; 
   int                  numa_node;
   static_tls_info_t    *tls_info;
@@ -201,6 +202,8 @@ struct ldcs_process_data_struct
   requestor_list_t completed_lstat_requests;
   requestor_list_t pending_ldso_requests;
   requestor_list_t completed_ldso_requests;
+  requestor_list_t pending_dirlist_requests;
+  requestor_list_t completed_dirlist_requests;
   requestor_list_t pending_tls_requests;
   requestor_list_t completed_tls_requests; 
    

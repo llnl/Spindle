@@ -180,6 +180,10 @@ static int handle_send_exit_cancel(ldcs_process_data_t *procdata);
 static int handle_read_ldso_metadata(ldcs_process_data_t *procdata, char *pathname, ldso_info_t *ldsoinfo, char **result_file);
 static int handle_cache_ldso(ldcs_process_data_t *procdata, char *pathname, int file_exists,
                              ldso_info_t *ldsoinfo, char **localname);
+static int handle_read_dirlist(ldcs_process_data_t *procdata, char *pathname, char **localname,
+                               unsigned char **buffer, size_t *buffer_size);
+static int handle_cache_dirlist(ldcs_process_data_t *procdata, char *pathname, unsigned char *buffer,
+                                size_t buffer_size, char **localname);
 static int handle_msgbundle(ldcs_process_data_t *procdata, node_peer_t peer, ldcs_message_t *msg);
 static int handle_setup_alias(ldcs_process_data_t *procdata, char *pathname, char *alias_to);
 static int handle_client_dirlists_req(ldcs_process_data_t *procdata, int nc);
@@ -334,13 +338,14 @@ static int handle_client_file_request(ldcs_process_data_t *procdata, int nc, ldc
    char file[MAX_PATH_LEN];
    char dir[MAX_PATH_LEN];
    int is_stat, is_lstat;
-   int is_loader, is_dso, dir_ends_w_slash = 0;
+   int is_loader, is_dirlist, is_dso, dir_ends_w_slash = 0;
 
    file[0] = '\0'; dir[0] = '\0';
    pathname = msg->data;
    is_stat = (msg->header.type == LDCS_MSG_STAT_QUERY) || (msg->header.type == LDCS_MSG_LSTAT_QUERY);
    is_lstat = (msg->header.type == LDCS_MSG_LSTAT_QUERY);
    is_loader = (msg->header.type == LDCS_MSG_LOADER_DATA_REQ);
+   is_dirlist = (msg->header.type == LDCS_MSG_DIRLIST_QUERY);
    is_dso = (msg->header.type == LDCS_MSG_DSO_QUERY || msg->header.type == LDCS_MSG_DSO_QUERY_EXACT_PATH);
 
    /* check to see if pathname is a local name (possibly from fstat()) and switch to global name if needed */
@@ -375,11 +380,12 @@ static int handle_client_file_request(ldcs_process_data_t *procdata, int nc, ldc
    client->is_stat = is_stat;
    client->is_lstat = is_lstat;
    client->is_loader = is_loader;
+   client->is_dirlist = is_dirlist;
    client->is_dso = is_dso;
    
    debug_printf("Server recvd query %s%s for %s.  Dir = %s, File = %s\n", 
              is_loader ? "loader " : "",
-             is_stat ? "stat" : (is_dso ? "dso contents" : "file contents"),
+             is_dirlist ? "dirlist" : (is_stat ? "stat" : (is_dso ? "dso contents" : "file contents")),
              client->query_globalpath,
              client->query_dirname, client->query_filename);
    return handle_client_progress(procdata, nc);
@@ -528,7 +534,7 @@ static int handle_client_progress(ldcs_process_data_t *procdata, int nc)
       return 0;
    if (client->existance_query)
       return handle_fileexist_test(procdata, nc);
-   if (client->is_stat || client->is_loader)
+   if (client->is_stat || client->is_loader || client->is_dirlist)
       return handle_client_metadata(procdata, nc);
    int is_dso = client->is_dso;
    
@@ -1383,7 +1389,9 @@ static int handle_client_metadata(ldcs_process_data_t *procdata, int nc)
    int broadcast_result, client_result;
    metadata_t mdtype;
 
-   if (client->is_lstat)
+   if (client->is_dirlist)
+      mdtype = metadata_dirlist;
+   else if (client->is_lstat)
       mdtype = metadata_lstat;
    else if (client->is_stat)
       mdtype = metadata_stat;
@@ -1924,6 +1932,7 @@ int handle_client_message(ldcs_process_data_t *procdata, int nc, ldcs_message_t 
       case LDCS_MSG_STAT_QUERY:
       case LDCS_MSG_LSTAT_QUERY:
       case LDCS_MSG_LOADER_DATA_REQ:
+      case LDCS_MSG_DIRLIST_QUERY:
          return handle_client_file_request(procdata, nc, msg);
       case LDCS_MSG_EXISTS_QUERY:
          return handle_client_fileexist_msg(procdata, nc, msg);
@@ -2030,6 +2039,10 @@ int handle_server_message(ldcs_process_data_t *procdata, node_peer_t peer, ldcs_
          return handle_metadata_recv(procdata, msg, metadata_loader, peer);
       case LDCS_MSG_LOADER_DATA_NET_REQ:
          return handle_metadata_request_recv(procdata, msg, metadata_loader, peer);
+      case LDCS_MSG_DIRLIST_NET_RESULT:
+         return handle_metadata_recv(procdata, msg, metadata_dirlist, peer);
+      case LDCS_MSG_DIRLIST_NET_REQUEST:
+         return handle_metadata_request_recv(procdata, msg, metadata_dirlist, peer);
       case LDCS_MSG_EXIT_READY:
          return handle_exit_ready_msg(procdata, msg);
       case LDCS_MSG_EXIT_CANCEL:
@@ -2405,7 +2418,7 @@ static int handle_metadata_and_broadcast_file(ldcs_process_data_t *procdata, cha
    int result;
    extended_stat_t buf;
    ldso_info_t ldsoinfo;
-   unsigned char *buffer;
+   unsigned char *buffer, *dirlist_buffer = NULL;
    size_t buffer_size;
 
    debug_printf2("Stating and broadcasting file %s\n", pathname);
@@ -2428,15 +2441,25 @@ static int handle_metadata_and_broadcast_file(ldcs_process_data_t *procdata, cha
       buffer = (unsigned char *) &ldsoinfo;
       buffer_size = sizeof(ldsoinfo);
    }
+   else if (mdtype == metadata_dirlist) {
+      result = handle_read_dirlist(procdata, pathname, &localname, &dirlist_buffer, &buffer_size);
+      if (result == -1) {
+         err_printf("Error reading directory list %s\n", pathname);
+         return -1;
+      }
+      buffer = dirlist_buffer;
+   }
    else 
       assert(0);
 
    /* distribute file data */
    if (bcast == suppress_broadcast) {
+      free(dirlist_buffer);
       return 0;
    }
 
    result = handle_broadcast_metadata(procdata, pathname, localname != NULL, buffer, buffer_size, mdtype);
+   free(dirlist_buffer);
    if (result == -1) {
       err_printf("Error broadcasting stat data for %s\n", pathname);
       return -1;
@@ -2469,6 +2492,76 @@ static int handle_read_ldso_metadata(ldcs_process_data_t *procdata, char *pathna
    return handle_cache_ldso(procdata, pathname, 1, ldsoinfo, result_file);
 }
 
+
+/**
+ * Reads a directory listing off disk and puts the results into a cache.
+ * On success *buffer is a malloc'd encoded listing, or NULL if the listing
+ * is already cached or couldn't be produced (*localname is NULL in the
+ * latter case, which tells clients to read the directory themselves).
+ **/
+static int handle_read_dirlist(ldcs_process_data_t *procdata, char *pathname, char **localname,
+                               unsigned char **buffer, size_t *buffer_size)
+{
+   double starttime;
+   int result;
+
+   *buffer = NULL;
+   *buffer_size = 0;
+
+   result = lookup_stat_cache(pathname, localname, metadata_dirlist);
+   if (result != -1) {
+      debug_printf3("Dirlist %s was already cached at %s\n", pathname, *localname ? *localname : "NULL");
+      if (*localname)
+         return filemngt_read_dirlist_file(*localname, buffer, buffer_size);
+      return 0;
+   }
+
+   debug_printf2("Reading directory listing for %s\n", pathname);
+   starttime = ldcs_get_time();
+   result = filemngt_read_dirlist(pathname, buffer, buffer_size);
+   procdata->server_stat.procdir.cnt++;
+   procdata->server_stat.procdir.bytes += (result == -1) ? 0 : *buffer_size;
+   procdata->server_stat.procdir.time += (ldcs_get_time() - starttime);
+   if (result == -1) {
+      err_printf("Could not produce directory listing for %s. Clients will read it themselves\n", pathname);
+      *buffer = NULL;
+      *buffer_size = 0;
+   }
+
+   return handle_cache_dirlist(procdata, pathname, *buffer, *buffer_size, localname);
+}
+
+/**
+ * Puts an encoded directory listing into the cache.  buffer may be NULL
+ * if a listing couldn't be produced.
+ **/
+static int handle_cache_dirlist(ldcs_process_data_t *procdata, char *pathname, unsigned char *buffer,
+                                size_t buffer_size, char **localname)
+{
+   double starttime;
+   int result;
+
+   *localname = NULL;
+   if (buffer) {
+      *localname = filemngt_calc_localname(pathname, clt_dirlist);
+      if (*localname) {
+         starttime = ldcs_get_time();
+         result = filemngt_write_dirlist(*localname, buffer, buffer_size);
+         procdata->server_stat.libstore.cnt++;
+         procdata->server_stat.libstore.bytes += buffer_size;
+         procdata->server_stat.libstore.time += (ldcs_get_time() - starttime);
+         if (result == -1) {
+            err_printf("Error writing directory listing for %s to %s\n", pathname, *localname);
+            free(*localname);
+            *localname = NULL;
+         }
+         else
+            add_global_name(pathname, *localname);
+      }
+   }
+   add_stat_cache(pathname, *localname, metadata_dirlist);
+   return 0;
+}
 
 /**
  * Stats a file on disk and puts the results into a cache
@@ -2637,6 +2730,7 @@ static int handle_broadcast_metadata(ldcs_process_data_t *procdata, char *pathna
       case metadata_stat: msg.header.type = LDCS_MSG_STAT_NET_RESULT; break;
       case metadata_lstat: msg.header.type = LDCS_MSG_LSTAT_NET_RESULT; break;
       case metadata_loader: msg.header.type = LDCS_MSG_LOADER_DATA_NET_RESP; break;
+      case metadata_dirlist: msg.header.type = LDCS_MSG_DIRLIST_NET_RESULT; break;
    }
    msg.header.len = packet_size;
    msg.data = packet_buffer;
@@ -2689,7 +2783,15 @@ static int handle_metadata_recv(ldcs_process_data_t *procdata, ldcs_message_t *m
 
    if (file_exists) {
       payload = (unsigned char *) (buffer + pos);
-      if (mdtype == metadata_stat || mdtype == metadata_lstat) {
+      if (mdtype == metadata_dirlist) {
+         payload_size = msg->header.len - pos;
+         if (filemngt_check_dirlist(payload, payload_size) == -1) {
+            err_printf("Received malformed directory listing for %s\n", pathname);
+            return -1;
+         }
+         pos += payload_size;
+      }
+      else if (mdtype == metadata_stat || mdtype == metadata_lstat) {
          bytes_left = msg->header.len - pos;
          assert((bytes_left > sizeof(struct stat)) && (bytes_left < sizeof(extended_stat_t)));
          memcpy(&buf, buffer + pos, bytes_left);
@@ -2721,6 +2823,8 @@ static int handle_metadata_recv(ldcs_process_data_t *procdata, ldcs_message_t *m
    /* Cache the stat results */
    if (mdtype == metadata_stat || mdtype == metadata_lstat)
       result = handle_cache_metadata(procdata, pathname, file_exists, mdtype, &buf, &localpath);
+   else if (mdtype == metadata_dirlist)
+      result = handle_cache_dirlist(procdata, pathname, file_exists ? payload : NULL, payload_size, &localpath);
    else
       result = handle_cache_ldso(procdata, pathname, file_exists, &ldsoinfo, &localpath);
    if (result == -1) {
@@ -2750,7 +2854,7 @@ static int handle_client_metadata_result(ldcs_process_data_t *procdata, int nc, 
 
    assert(nc != -1);
    client = procdata->client_table + nc;
-   assert(client->query_open || client->is_stat);
+   assert(client->query_open || client->is_stat || client->is_dirlist);
 
    connid = client->connid;
    if (client->state != LDCS_CLIENT_STATUS_ACTIVE || connid < 0)
@@ -2762,7 +2866,12 @@ static int handle_client_metadata_result(ldcs_process_data_t *procdata, int nc, 
       return 0;
    }   
    
-   msg.header.type = (mdtype == metadata_stat || mdtype == metadata_lstat) ? LDCS_MSG_STAT_ANSWER : LDCS_MSG_LOADER_DATA_RESP;
+   if (mdtype == metadata_dirlist)
+      msg.header.type = LDCS_MSG_DIRLIST_ANSWER;
+   else if (mdtype == metadata_stat || mdtype == metadata_lstat)
+      msg.header.type = LDCS_MSG_STAT_ANSWER;
+   else
+      msg.header.type = LDCS_MSG_LOADER_DATA_RESP;
    msg.header.len = localpath ? strlen(localpath)+1 : 0;
    msg.data = localpath;
    
@@ -2788,7 +2897,7 @@ static int handle_client_metadata_self(ldcs_process_data_t *procdata, int nc)
 
    assert(nc != -1);
    client = procdata->client_table + nc;
-   assert(client->query_open || client->is_stat);
+   assert(client->query_open || client->is_stat || client->is_dirlist);
 
    connid = client->connid;
    if (client->state != LDCS_CLIENT_STATUS_ACTIVE || connid < 0)
@@ -2833,6 +2942,8 @@ static int handle_metadata_request(ldcs_process_data_t *procdata, char *pathname
       msg.header.type = LDCS_MSG_LSTAT_NET_REQUEST;
    else if (mdtype == metadata_loader)
       msg.header.type = LDCS_MSG_LOADER_DATA_NET_REQ;
+   else if (mdtype == metadata_dirlist)
+      msg.header.type = LDCS_MSG_DIRLIST_NET_REQUEST;
    else
       assert(0);
 
@@ -2886,7 +2997,7 @@ static int handle_load_and_broadcast_metadata(ldcs_process_data_t *procdata, cha
    char *localpath;
    extended_stat_t buf;
    ldso_info_t ldsoinfo;
-   unsigned char *buffer = NULL;
+   unsigned char *buffer = NULL, *dirlist_buffer = NULL;
    size_t buffer_size = 0;
 
    debug_printf2("Loading existing metadata result for %s and broadcasting it\n", pathname);
@@ -2897,7 +3008,11 @@ static int handle_load_and_broadcast_metadata(ldcs_process_data_t *procdata, cha
    }
 
    if (localpath) {
-      if (mdtype == metadata_stat || mdtype == metadata_lstat) {
+      if (mdtype == metadata_dirlist) {
+         result = filemngt_read_dirlist_file(localpath, &dirlist_buffer, &buffer_size);
+         buffer = dirlist_buffer;
+      }
+      else if (mdtype == metadata_stat || mdtype == metadata_lstat) {
          result = filemngt_read_stat(localpath, &buf);
          buffer = (unsigned char *) &buf;
          buffer_size = extended_stat_size(&buf);
@@ -2915,6 +3030,7 @@ static int handle_load_and_broadcast_metadata(ldcs_process_data_t *procdata, cha
    }
    
    result = handle_broadcast_metadata(procdata, pathname, localpath != NULL, buffer, buffer_size, mdtype);
+   free(dirlist_buffer);
    if (result == -1) {
       err_printf("Failure broadcast stat results for %s\n", pathname);
       return -1;
@@ -3637,6 +3753,9 @@ static int handle_close_client_query(ldcs_process_data_t *procdata, int nc)
    client->existance_query = 0;
    client->query_is_numa_replicated = 0;
    client->is_stat = 0;
+   client->is_lstat = 0;
+   client->is_loader = 0;
+   client->is_dirlist = 0;
    client->is_dso = 0;
    client->query_globalpath[0] = client->query_filename[0] = client->query_dirname[0] = client->query_aliasfrom[0] = '\0';   
    return 0;   

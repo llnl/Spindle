@@ -102,6 +102,10 @@ char* _message_type_to_str (ldcs_message_ids_t type) {
       STR_CASE(LDCS_MSG_CRASH_LOG);
       STR_CASE(LDCS_MSG_CRASH_EXE);
       STR_CASE(LDCS_MSG_CRASH_COREPATH);
+      STR_CASE(LDCS_MSG_DIRLIST_QUERY);
+      STR_CASE(LDCS_MSG_DIRLIST_ANSWER);
+      STR_CASE(LDCS_MSG_DIRLIST_NET_REQUEST);
+      STR_CASE(LDCS_MSG_DIRLIST_NET_RESULT);
       STR_CASE(LDCS_MSG_UNKNOWN);
    }
    return "unknown";

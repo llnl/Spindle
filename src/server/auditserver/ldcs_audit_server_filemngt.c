@@ -40,6 +40,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include "ccwarns.h"
 #include "cleanup_proc.h"
 #include "fileutil.h"
+#include "dirlist.h"
 #include "config.h"
 
 #if !defined(LIBEXECDIR)
@@ -167,6 +168,7 @@ char *filemngt_calc_localname(char *global_name, calc_local_t reqtype)
       case clt_dso: prefix = "spindlens-dso"; break;
       case clt_numafile: prefix = "spindlens-numafile-XXXXXX"; break;
       case clt_numadso: prefix = "spindlens-numadso-XXXXXX"; break;
+      case clt_dirlist: prefix = "spindlens-dirlist"; break;
    }
    
    snprintf(target, sizeof(target), "%x-%s-%s",
@@ -175,6 +177,7 @@ char *filemngt_calc_localname(char *global_name, calc_local_t reqtype)
             filepart);
    strncpy(filepart, target, sizeof(filepart));
    filepart[sizeof(filepart)-1] = '\0';
+   filepart[255] = '\0';
 
    filemngt_calc_dirname(dirpart, target, sizeof(target));
    debug_printf3("Calling spindle_mkdir(%s, %s)\n", target, _ldcs_audit_server_cachepath);
@@ -539,6 +542,151 @@ int filemngt_write_ldsometadata(char *localname, ldso_info_t *ldsoinfo)
 int filemngt_read_ldsometadata(char *localname, ldso_info_t *ldsoinfo)
 {
    return read_buffer(localname, (char *) ldsoinfo, sizeof(*ldsoinfo));
+}
+
+/**
+ * Read the contents of directory pathname and encode them as an opendir
+ * result (see dirlist.h).  If opendir fails, the result encodes the errno.
+ * Returns a malloc'd buffer in *buffer_out, or -1 on a Spindle-level error.
+ **/
+int filemngt_read_dirlist(char *pathname, unsigned char **buffer_out, size_t *size_out)
+{
+   DIR *dir;
+   struct dirent *dent;
+   dirlist_header_t header;
+   dirlist_entry_t *entries = NULL, *newentries;
+   char *names = NULL, *newnames;
+   size_t entries_capacity = 0, names_capacity = 0, names_size = 0, name_len;
+   uint32_t num_entries = 0;
+   unsigned char *buffer;
+   size_t buffer_size;
+
+   memset(&header, 0, sizeof(header));
+   header.magic = DIRLIST_MAGIC;
+   header.version = DIRLIST_VERSION;
+
+   dir = opendir(pathname);
+   if (!dir) {
+      header.errcode = errno;
+      debug_printf2("opendir(%s) failed with %s\n", pathname, strerror(header.errcode));
+   }
+   else {
+      for (;;) {
+         errno = 0;
+         dent = readdir(dir);
+         if (!dent) {
+            if (errno) {
+               err_printf("readdir of %s failed: %s\n", pathname, strerror(errno));
+               goto error;
+            }
+            break;
+         }
+
+         if (num_entries == entries_capacity) {
+            entries_capacity = entries_capacity ? entries_capacity * 2 : 64;
+            newentries = (dirlist_entry_t *) realloc(entries, entries_capacity * sizeof(*entries));
+            if (!newentries)
+               goto error;
+            entries = newentries;
+         }
+         name_len = strlen(dent->d_name);
+         while (names_size + name_len + 1 > names_capacity) {
+            names_capacity = names_capacity ? names_capacity * 2 : 4096;
+            newnames = (char *) realloc(names, names_capacity);
+            if (!newnames)
+               goto error;
+            names = newnames;
+         }
+
+         memset(entries + num_entries, 0, sizeof(*entries));
+         entries[num_entries].d_ino = dent->d_ino;
+         entries[num_entries].d_type = dent->d_type;
+         entries[num_entries].name_len = (uint16_t) name_len;
+         entries[num_entries].name_offset = names_size;
+         memcpy(names + names_size, dent->d_name, name_len + 1);
+         names_size += name_len + 1;
+         num_entries++;
+      }
+      closedir(dir);
+      dir = NULL;
+      debug_printf2("Read %u entries from directory %s\n", num_entries, pathname);
+   }
+
+   header.num_entries = num_entries;
+   header.names_size = names_size;
+
+   buffer_size = sizeof(header) + num_entries * sizeof(dirlist_entry_t) + names_size;
+   buffer = (unsigned char *) malloc(buffer_size);
+   if (!buffer)
+      goto error;
+   memcpy(buffer, &header, sizeof(header));
+   if (num_entries)
+      memcpy(buffer + sizeof(header), entries, num_entries * sizeof(dirlist_entry_t));
+   if (names_size)
+      memcpy(buffer + sizeof(header) + num_entries * sizeof(dirlist_entry_t), names, names_size);
+
+   free(entries);
+   free(names);
+   *buffer_out = buffer;
+   *size_out = buffer_size;
+   return 0;
+
+  error:
+   err_printf("Failed to build directory listing for %s\n", pathname);
+   if (dir)
+      closedir(dir);
+   free(entries);
+   free(names);
+   return -1;
+}
+
+/**
+ * Check that buffer holds a well-formed opendir result
+ **/
+int filemngt_check_dirlist(unsigned char *buffer, size_t size)
+{
+   dirlist_header_t header;
+   size_t expected;
+
+   if (size < sizeof(header))
+      return -1;
+   memcpy(&header, buffer, sizeof(header));
+   if (header.magic != DIRLIST_MAGIC || header.version != DIRLIST_VERSION)
+      return -1;
+   expected = sizeof(header) + (size_t) header.num_entries * sizeof(dirlist_entry_t) + header.names_size;
+   if (expected != size)
+      return -1;
+   return 0;
+}
+
+int filemngt_write_dirlist(char *localname, unsigned char *buffer, size_t size)
+{
+   return write_buffer(localname, (char *) buffer, size);
+}
+
+int filemngt_read_dirlist_file(char *localname, unsigned char **buffer_out, size_t *size_out)
+{
+   size_t size;
+   int errcode = 0, result;
+   unsigned char *buffer;
+
+   size = filemngt_get_file_size(localname, &errcode);
+   if (size == (size_t) -1) {
+      err_printf("Could not get size of dirlist file %s: %s\n", localname, strerror(errcode));
+      return -1;
+   }
+   buffer = (unsigned char *) malloc(size);
+   if (!buffer)
+      return -1;
+   result = read_buffer(localname, (char *) buffer, size);
+   if (result == -1 || filemngt_check_dirlist(buffer, size) == -1) {
+      err_printf("Could not read dirlist file %s\n", localname);
+      free(buffer);
+      return -1;
+   }
+   *buffer_out = buffer;
+   *size_out = size;
+   return 0;
 }
 
 int filemngt_read_stat(char *localname, extended_stat_t *buf)

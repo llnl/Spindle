@@ -118,6 +118,7 @@ am__objects_1 = libspindle_audit_la-intercept_open.lo \
 	libspindle_audit_la-intercept_exec.lo \
 	libspindle_audit_la-intercept_stat.lo \
 	libspindle_audit_la-intercept_readlink.lo \
+	libspindle_audit_la-intercept_dir.lo \
 	libspindle_audit_la-intercept_spindleapi.lo \
 	libspindle_audit_la-intercept.lo \
 	libspindle_audit_la-spindle_regex.lo \
@@ -193,6 +194,7 @@ am__depfiles_remade = $(top_builddir)/../utils/$(DEPDIR)/getcpu.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo \
+	./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo \
 	./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo \
 	./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo \
@@ -390,7 +392,7 @@ noinst_LTLIBRARIES = libspindle_audit.la $(am__append_1) \
 	$(am__append_2) $(am__append_3)
 AM_CFLAGS = -fvisibility=hidden
 AM_CPPFLAGS = -I$(top_srcdir)/../logging -I$(top_srcdir)/client_comlib -I$(top_srcdir)/../include -I$(top_srcdir)/shm_cache -I$(top_srcdir)/subaudit -I$(top_srcdir)/../utils  -I$(top_srcdir)/auditclient -I$(top_srcdir)/client -I$(top_srcdir)/crash_handler
-INTERCEPT_SRCS = intercept_open.c intercept_exec.c intercept_stat.c intercept_readlink.c intercept_spindleapi.c intercept.c spindle_regex.c patch_interception.c realpath.c $(top_srcdir)/../utils/fileutil.c
+INTERCEPT_SRCS = intercept_open.c intercept_exec.c intercept_stat.c intercept_readlink.c intercept_dir.c intercept_spindleapi.c intercept.c spindle_regex.c patch_interception.c realpath.c $(top_srcdir)/../utils/fileutil.c
 BASE_SRCS = client.c lookup.c should_intercept.c exec_util.c \
 	remap_exec.c lookup_libc.c adjust_argv.c \
 	$(top_srcdir)/../utils/parseloc.c \
@@ -536,6 +538,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo@am__quote@ # am--include-marker
@@ -603,6 +606,13 @@ libspindle_audit_la-intercept_readlink.lo: intercept_readlink.c
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='intercept_readlink.c' object='libspindle_audit_la-intercept_readlink.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libspindle_audit_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o libspindle_audit_la-intercept_readlink.lo `test -f 'intercept_readlink.c' || echo '$(srcdir)/'`intercept_readlink.c
+
+libspindle_audit_la-intercept_dir.lo: intercept_dir.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libspindle_audit_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT libspindle_audit_la-intercept_dir.lo -MD -MP -MF $(DEPDIR)/libspindle_audit_la-intercept_dir.Tpo -c -o libspindle_audit_la-intercept_dir.lo `test -f 'intercept_dir.c' || echo '$(srcdir)/'`intercept_dir.c
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/libspindle_audit_la-intercept_dir.Tpo $(DEPDIR)/libspindle_audit_la-intercept_dir.Plo
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='intercept_dir.c' object='libspindle_audit_la-intercept_dir.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libspindle_audit_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o libspindle_audit_la-intercept_dir.lo `test -f 'intercept_dir.c' || echo '$(srcdir)/'`intercept_dir.c
 
 libspindle_audit_la-intercept_spindleapi.lo: intercept_spindleapi.c
 @am__fastdepCC_TRUE@	$(AM_V_CC)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libspindle_audit_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT libspindle_audit_la-intercept_spindleapi.lo -MD -MP -MF $(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Tpo -c -o libspindle_audit_la-intercept_spindleapi.lo `test -f 'intercept_spindleapi.c' || echo '$(srcdir)/'`intercept_spindleapi.c
@@ -800,6 +810,7 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo
+	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo
@@ -871,6 +882,7 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_exec.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_open.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_readlink.Plo
+	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_dir.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_spindleapi.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-intercept_stat.Plo
 	-rm -f ./$(DEPDIR)/libspindle_audit_la-patch_interception.Plo

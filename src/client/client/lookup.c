@@ -315,6 +315,27 @@ int get_readlink_result(int fd, const char *path, char *readlink_path, ssize_t *
    return result;
 }
 
+/* Directory listings aren't stored in the shmcache (OPT_SHMCACHE), they always go to the server */
+int get_dirlist_result(int fd, const char *path, char **localpath)
+{
+   char buffer[MAX_PATH_LEN+1];
+   int result;
+
+   debug_printf2("Sending request for directory listing of %s to server\n", path);
+   result = send_dirlist_request(fd, (char *) path, buffer);
+   if (result == -1)
+      return -1;
+   if (result == STAT_SELF)
+      return STAT_SELF_OPEN;
+   if (buffer[0] == '\0') {
+      debug_printf2("Server has no directory listing for %s\n", path);
+      return STAT_SELF_OPEN;
+   }
+   debug_printf2("Server returned directory listing for %s in %s\n", path, buffer);
+   *localpath = spindle_strdup(buffer);
+   return 0;
+}
+
 int get_relocated_file(int fd, const char *name, int dso, char** newname, int *errorcode, int *direxists)
 {
    int use_cache = (opts & OPT_SHMCACHE);

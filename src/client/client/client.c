@@ -276,7 +276,7 @@ static int init_server_connection()
 
    sync_cwd();
 
-   if (opts & OPT_RELOCPY)
+   if (opts & (OPT_RELOCPY | OPT_RELOCDIR))
       parse_python_prefixes(ldcsid);
    return result;
 }
@@ -310,6 +310,7 @@ void check_for_fork()
     * a lock. */
    reset_lock(&heap_lock);
    reset_comm_lock();
+   reset_dir_lock();
    crash_sigchain_reset_locks();
    /* The debug log's FILE lock lives in this namespace's libc and is
       inherited the same way, so reopen the log before printing anything. */

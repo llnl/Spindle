@@ -273,6 +273,30 @@ int stat_filter(const char *fname)
       return ORIG_CALL;
 }
 
+int dir_filter(const char *dname)
+{
+   if (!dname || dname[0] != '/')
+      return ORIG_CALL;
+
+   if (is_in_spindle_cache(dname)) {
+      debug_printf3("Not intercepting opendir of %s, because it is in the spindle cache\n", dname);
+      return ORIG_CALL;
+   }
+
+   if (is_local_file(dname)) {
+      debug_printf3("Not intercepting opendir of %s, because local file\n", dname);
+      return ORIG_CALL;
+   }
+
+   if (!(opts & OPT_RELOCDIR))
+      return ORIG_CALL;
+
+   if (is_python_path(dname))
+      return REDIRECT;
+
+   return ORIG_CALL;
+}
+
 int fd_filter(int fd)
 {
    if (opts & OPT_NOHIDE)

@@ -22,6 +22,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include <unistd.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <dirent.h>
 
 extern int (*orig_stat)(const char *path, struct stat *buf);
 extern int (*orig_lstat)(const char *path, struct stat *buf);
@@ -55,6 +56,16 @@ extern int (*orig_setenv)(const char *name, const char *value, int overwrite);
 extern int (*orig_unsetenv)(const char *name);
 extern char* (*orig_dlerror)();
 extern char* (*orig_realpath)(const char *, char *);
+extern DIR *(*orig_opendir)(const char *name);
+extern int (*orig_closedir)(DIR *dirp);
+extern struct dirent *(*orig_readdir)(DIR *dirp);
+extern struct dirent64 *(*orig_readdir64)(DIR *dirp);
+extern int (*orig_readdir_r)(DIR *dirp, struct dirent *entry, struct dirent **result);
+extern int (*orig_readdir64_r)(DIR *dirp, struct dirent64 *entry, struct dirent64 **result);
+extern int (*orig_dirfd)(DIR *dirp);
+extern void (*orig_rewinddir)(DIR *dirp);
+extern long (*orig_telldir)(DIR *dirp);
+extern void (*orig_seekdir)(DIR *dirp, long loc);
 
 extern void *orig_sigaction;
 extern void *orig_signal;
@@ -87,6 +98,18 @@ FILE *rtcache_fopen64(const char *path, const char *mode);
 int rtcache_close(int fd);
 int rtcache_close_range(unsigned int first, unsigned int last, int flags);
 void rtcache_closefrom(int lowfd);
+
+DIR *rtcache_opendir(const char *name);
+int rtcache_closedir(DIR *dirp);
+struct dirent *rtcache_readdir(DIR *dirp);
+struct dirent64 *rtcache_readdir64(DIR *dirp);
+int rtcache_readdir_r(DIR *dirp, struct dirent *entry, struct dirent **result);
+int rtcache_readdir64_r(DIR *dirp, struct dirent64 *entry, struct dirent64 **result);
+int rtcache_dirfd(DIR *dirp);
+void rtcache_rewinddir(DIR *dirp);
+long rtcache_telldir(DIR *dirp);
+void rtcache_seekdir(DIR *dirp, long loc);
+void reset_dir_lock();
 
 int execl_wrapper(const char *path, const char *arg0, ...);
 int execv_wrapper(const char *path, char *const argv[]);

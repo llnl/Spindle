@@ -44,12 +44,15 @@ rm -f "$TMP/spindle_log" "$TMP/spindle_test" "$TMP/spindle_log_lock" "$TMP/spind
     fi
 fi
 
+# dirlist_root is a python prefix so run_dirlist_tests() opendir calls go through spindle
+export SPINDLE_DIRLIST_OPTS="--python-prefix=`pwd`/dirlist_root"
+
 if [ $1 == --start-session ] ; then
     # With SPANK plugin, sessions are started by argument to salloc/sbatch instead
     if [ "x$TEST_RM" == "xslurm-plugin" ] ; then
         exit 0
     fi
-    export SPINDLEID=`$SPINDLE --start-session --level=high`
+    export SPINDLEID=`$SPINDLE --start-session --level=high $SPINDLE_DIRLIST_OPTS`
     if [ x$SPINDLEID == x ]; then
         echo ANONYMOUS_SESSION
     else
@@ -72,7 +75,7 @@ fi
 echo Running: ./run_driver $* $SPINDLE_LAUNCH_MODE
 
 if [ $1 == --serial ] ; then
-    exec SPINDLE_EXEC --level=high --launcher=serial $2
+    exec SPINDLE_EXEC --level=high --launcher=serial $SPINDLE_DIRLIST_OPTS $2
 fi
 
 export LIBRARY_LIST="`pwd`/libcxxexceptA.so:`pwd`/libtest100.so:`pwd`/libtest2000.so:`pwd`/libtest500.so:`pwd`/libtest1000.so:`pwd`/libtest4000.so:`pwd`/libtest6000.so:`pwd`/libdepA.so:`pwd`/libtest10.so:`pwd`/libtest11.so:`pwd`/libtest12.so:`pwd`/libtest13.so:`pwd`/libtest14.so:`pwd`/libtest15.so:`pwd`/libtest16.so:`pwd`/libtest17.so:`pwd`/libtest18.so:`pwd`/libtest19.so:`pwd`/libtest20.so:`pwd`/libtest10000.so:`pwd`/libtest50.so:`pwd`/libtest8000.so:`pwd`/origin_dir/liboriginlib.so:`pwd`/exeorigin_dir/libexeorigin.so"
@@ -103,7 +106,7 @@ if [ $2 == --session ] ; then
   # With SPANK plugin, we run in session if the allocation has a session
   if [ "x$TEST_RM" != "xslurm-plugin" ] ; then
     if [ x$SESSION_ID == x ] ; then
-      export SESSION_ID=`$SPINDLE --start-session`
+      export SESSION_ID=`$SPINDLE --start-session $SPINDLE_DIRLIST_OPTS`
       export STARTED_SPINDLE_SESSION=true
     fi
     export SPINDLE_OPTS="--run-in-session $SESSION_ID"
@@ -120,7 +123,14 @@ else
 export SPINDLE_BGQ_LD_PRELOAD="true"
 fi
 
-export SPINDLE_FLAGS="--level=high"
+export SPINDLE_FLAGS="--level=high $SPINDLE_DIRLIST_OPTS"
+if [ $2 == --norelocdir ] ; then
+# --level overrides explicit --reloc-* options, so leave it off here.  The
+# defaults already enable everything else --level=high would.
+export SPINDLE_DIRLIST_OPTS="$SPINDLE_DIRLIST_OPTS --reloc-dir=false"
+export SPINDLE_FLAGS="$SPINDLE_DIRLIST_OPTS"
+export SPINDLE_NORELOCDIR=true
+fi
 
 ./run_driver_rm $TEST_EXEC $*
 RESULT=$?

@@ -38,7 +38,8 @@ typedef enum {
    clt_file,
    clt_numafile,
    clt_dso,
-   clt_numadso
+   clt_numadso,
+   clt_dirlist
 } calc_local_t;
 
 typedef struct 
@@ -67,6 +68,10 @@ int filemngt_write_stat(char *localname, extended_stat_t *buf);
 int filemngt_read_stat(char *localname, extended_stat_t *buf);
 int filemngt_write_ldsometadata(char *localname, ldso_info_t *ldsoinfo);
 int filemngt_read_ldsometadata(char *localname, ldso_info_t *ldsoinfo);
+int filemngt_read_dirlist(char *pathname, unsigned char **buffer_out, size_t *size_out);
+int filemngt_check_dirlist(unsigned char *buffer, size_t size);
+int filemngt_write_dirlist(char *localname, unsigned char *buffer, size_t size);
+int filemngt_read_dirlist_file(char *localname, unsigned char **buffer_out, size_t *size_out);
 int filemngt_is_elf_file(const char *buffer, size_t buffer_size);
 int filemngt_get_ldso_metadata(char *pathname, ldso_info_t *ldsoinfo);
 int filemngt_realpath(char *pathname, char *realfile);

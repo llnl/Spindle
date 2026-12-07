@@ -191,6 +191,8 @@ void initOptionsList()
      "Relocate shared libraries through Spindle." },
    { confRelocPython, "reloc-python", shortRelocPy, groupReloc, cvBool, {}, "true",
      "Relocate python modules (.py/.pyc) files when loaded via python." },
+   { confRelocDir, "reloc-dir", shortRelocDir, groupReloc, cvBool, {}, "true",
+     "Relocate directory listings (opendir/readdir) of directories under the python prefixes." },
    { confRelocExec, "reloc-exec", shortRelocExec, groupReloc, cvBool, {}, "true",
      "Relocate the targets of exec/execv/execve/... calls." },
    { confFollowFork, "follow-fork", shortFollowFork, groupReloc, cvBool, {}, "true",
@@ -821,6 +823,9 @@ bool ConfigMap::toSpindleArgs(spindle_args_t &args, bool alloc_strs) const
          case confRelocPython:
             setopt(args.opts, OPT_RELOCPY, boolresult);
             break;
+         case confRelocDir:
+            setopt(args.opts, OPT_RELOCDIR, boolresult);
+            break;
          case confRelocExec:
             setopt(args.opts, OPT_RELOCEXEC, boolresult);
             break;
@@ -838,6 +843,7 @@ bool ConfigMap::toSpindleArgs(spindle_args_t &args, bool alloc_strs) const
                setopt(args.opts, OPT_RELOCAOUT, true);
                setopt(args.opts, OPT_RELOCSO, true);
                setopt(args.opts, OPT_RELOCPY, true);
+               setopt(args.opts, OPT_RELOCDIR, true);
                setopt(args.opts, OPT_RELOCEXEC, true);
                setopt(args.opts, OPT_FOLLOWFORK, true);
                setopt(args.opts, OPT_STOPRELOC, false);
@@ -847,6 +853,7 @@ bool ConfigMap::toSpindleArgs(spindle_args_t &args, bool alloc_strs) const
                setopt(args.opts, OPT_RELOCAOUT, false);
                setopt(args.opts, OPT_RELOCSO, true);
                setopt(args.opts, OPT_RELOCPY, true);
+               setopt(args.opts, OPT_RELOCDIR, true);
                setopt(args.opts, OPT_RELOCEXEC, false);
                setopt(args.opts, OPT_FOLLOWFORK, true);
                setopt(args.opts, OPT_STOPRELOC, false);
@@ -856,6 +863,7 @@ bool ConfigMap::toSpindleArgs(spindle_args_t &args, bool alloc_strs) const
                setopt(args.opts, OPT_RELOCAOUT, false);
                setopt(args.opts, OPT_RELOCSO, false);
                setopt(args.opts, OPT_RELOCPY, false);
+               setopt(args.opts, OPT_RELOCDIR, false);
                setopt(args.opts, OPT_RELOCEXEC, false);
                setopt(args.opts, OPT_FOLLOWFORK, true);
                setopt(args.opts, OPT_STOPRELOC, true);
@@ -865,6 +873,7 @@ bool ConfigMap::toSpindleArgs(spindle_args_t &args, bool alloc_strs) const
                setopt(args.opts, OPT_RELOCAOUT, false);
                setopt(args.opts, OPT_RELOCSO, false);
                setopt(args.opts, OPT_RELOCPY, false);
+               setopt(args.opts, OPT_RELOCDIR, false);
                setopt(args.opts, OPT_RELOCEXEC, false);
                setopt(args.opts, OPT_FOLLOWFORK, false);
                setopt(args.opts, OPT_STOPRELOC, false);

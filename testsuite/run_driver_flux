@@ -6,18 +6,18 @@ else
 PROCS=$SPINDLE_TEST_ARGS
 fi
 
-FLUX_SPINDLE_OPTS="spindle"
+FLUX_SPINDLE_OPTS=""
 if [ "x$SPINDLE_OPTS" = "x--preload=preload_file_list" ] ; then
-    FLUX_SPINDLE_OPTS="spindle.preload=preload_file_list"
+    FLUX_SPINDLE_OPTS="-o spindle.preload=preload_file_list"
 fi
 if [ "x$SPINDLE_OPTS" = "x--push" ] ; then
-    FLUX_SPINDLE_OPTS="spindle.push"
+    FLUX_SPINDLE_OPTS="-o spindle.push"
 fi
 if [ "x$SPINDLE_OPTS" = "x--pull" ] ; then
-    FLUX_SPINDLE_OPTS="spindle.pull"
+    FLUX_SPINDLE_OPTS="-o spindle.pull"
 fi
 if [ "x$SPINDLE_OPTS" = "x--numa" ] ; then
-    FLUX_SPINDLE_OPTS="spindle.numa"
+    FLUX_SPINDLE_OPTS="-o spindle.numa"
 fi
 if [ "x$SPINDLE_OPTS" = "--run-in-session $SESSION_ID" ] ; then
     #Currently nothing to do
@@ -29,5 +29,16 @@ else
     export FLUX_LD_PRELOAD=""
 fi
 
-exec flux run $FLUX_LD_PRELOAD -o userrc=spindle.rc -o spindle.level=high -o $FLUX_SPINDLE_OPTS $PROCS $*
+# Every run sets at least one spindle.* option, so don't pass a bare "-o spindle".
+# It would replace the spindle option object with 1, dropping earlier options
+# and breaking later ones.  spindle.level overrides spindle.reloc-dir in the
+# flux plugin, so leave it off for the norelocdir run.
+FLUX_LEVEL_OPTS="-o spindle.level=high"
+FLUX_DIRLIST_OPTS="-o spindle.python-prefix=`pwd`/dirlist_root"
+if [ "x$SPINDLE_NORELOCDIR" = "xtrue" ] ; then
+    FLUX_LEVEL_OPTS=""
+    FLUX_DIRLIST_OPTS="$FLUX_DIRLIST_OPTS -o spindle.reloc-dir=no"
+fi
+
+exec flux run $FLUX_LD_PRELOAD -o userrc=spindle.rc $FLUX_LEVEL_OPTS $FLUX_SPINDLE_OPTS $FLUX_DIRLIST_OPTS $PROCS $*
 

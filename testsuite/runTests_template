@@ -181,6 +181,9 @@ echo Skipping: ./run_driver --ldpreload --session
 echo Skipping: ./run_driver --spindleapi --session
 fi
 
+./run_driver --dlopen --norelocdir
+CHECK_RETCODE
+
 ./run_driver --serial ./spindle_exec_test
 CHECK_RETCODE
 

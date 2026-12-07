@@ -25,7 +25,8 @@ typedef enum {
    metadata_none,
    metadata_stat,
    metadata_lstat,
-   metadata_loader
+   metadata_loader,
+   metadata_dirlist
 } metadata_t;
 
 /* data can be NULL if file doesn't exist */

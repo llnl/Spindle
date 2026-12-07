@@ -31,6 +31,7 @@ int open_filter(const char *fname, int flags);
 int fopen_filter(const char *fname, const char *flags);
 int exec_filter(const char *fname);
 int stat_filter(const char *fname);
+int dir_filter(const char *dname);
 int fd_filter(int fd);
 int get_hidden_fds(int *fds);
 
