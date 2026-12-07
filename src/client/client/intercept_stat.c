@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
 
 #include "ldcs_api.h"
 #include "client.h"
@@ -35,14 +36,19 @@
 extern void test_log(const char *name);
 
 int (*orig_stat)(const char *path, struct stat *buf);
+int (*orig_stat64)(const char *path, struct stat *buf);
 int (*orig_lstat)(const char *path, struct stat *buf);
+int (*orig_lstat64)(const char *path, struct stat *buf);
 int (*orig_xstat)(int vers, const char *path, struct stat *buf);
 int (*orig_lxstat)(int vers, const char *path, struct stat *buf);
 int (*orig_xstat64)(int vers, const char *path, struct stat *buf);
 int (*orig_lxstat64)(int vers, const char *path, struct stat *buf);
 int (*orig_fstat)(int fd, struct stat *buf);
+int (*orig_fstat64)(int fd, struct stat *buf);
 int (*orig_fxstat)(int vers, int fd, struct stat *buf);
 int (*orig_fxstat64)(int vers, int fd, struct stat *buf);
+int (*orig_fstatat)(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags);
+int (*orig_fstatat64)(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags);
 
 int handle_stat(const char *path, struct stat *buf, int flags)
 {
@@ -153,12 +159,46 @@ int rtcache_stat(const char *path, struct stat *buf)
    return result;
 }
 
+int rtcache_stat64(const char *path, struct stat *buf)
+{
+   int result = handle_stat(path, buf, IS_64);
+   if (result != ORIG_STAT)
+      return result;
+   if (orig_stat64) {
+      result = orig_stat64(path, buf);
+   }
+   else {
+      result = stat(path, buf);
+      if (result == -1) {
+         set_errno(errno);
+      }
+   }   
+   if (result == -1) {
+      errno = get_errno();
+      return -1;
+   }
+   return result;
+}
+
 int rtcache_lstat(const char *path, struct stat *buf)
 {
    int result = handle_stat(path, buf, IS_LSTAT);
    if (result != ORIG_STAT)
       return result;
    result = orig_lstat(path, buf);
+   if (result == -1) {
+      errno = get_errno();
+      return -1;
+   }
+   return result;   
+}
+
+int rtcache_lstat64(const char *path, struct stat *buf)
+{
+   int result = handle_stat(path, buf, IS_LSTAT | IS_64);
+   if (result != ORIG_STAT)
+      return result;
+   result = orig_lstat64(path, buf);
    if (result == -1) {
       errno = get_errno();
       return -1;
@@ -225,6 +265,19 @@ int rtcache_fstat(int fd, struct stat *buf)
    if (result != ORIG_STAT)
       return result;
    result = orig_fstat(fd, buf);
+   if (result == -1) {
+      errno = get_errno();
+      return -1;
+   }
+   return result;   
+}
+
+int rtcache_fstat64(int fd, struct stat *buf)
+{
+   int result = handle_fstat(fd, buf, IS_64);
+   if (result != ORIG_STAT)
+      return result;
+   result = orig_fstat64(fd, buf);
    if (result == -1) {
       errno = get_errno();
       return -1;
@@ -314,4 +367,55 @@ int init_intercept_ldso_stat()
 
    ldso_errno = calc_ldso_errno(errno_offset);
    return 0;
+}
+
+static int is_absolute(const char *pathname)
+{
+   return pathname && pathname[0] == '/';
+}
+
+int rtcache_fstatat(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags)
+{
+   int result;
+   debug_printf2("intercepted fstatat(%d, %s, %p, %d)\n", dirfd, pathname, statbuf, flags);
+   if (!is_absolute(pathname)) {
+      if (orig_fstatat) {
+         return orig_fstatat(dirfd, pathname, statbuf, flags);
+      }
+      result = fstatat(dirfd, pathname, statbuf, flags);
+      if (result == -1) {
+         set_errno(errno);
+      }
+      return result;
+   }
+   
+   if (flags & AT_SYMLINK_NOFOLLOW) {
+      return rtcache_lstat(pathname, statbuf);
+   }
+   else {
+      return rtcache_stat(pathname, statbuf);
+   }
+}
+
+int rtcache_fstatat64(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags) {
+   int result;
+   debug_printf2("intercepted fstatat64(%d, %s, %p, %d)\n", dirfd, pathname, statbuf, flags);   
+   if (!is_absolute(pathname)) {
+      if (orig_fstatat) {
+         return orig_fstatat64(dirfd, pathname, statbuf, flags);
+      }
+      result = fstatat(dirfd, pathname, statbuf, flags);
+      if (result == -1) {
+         set_errno(errno);
+      }
+      return result;
+   }
+   
+   if (flags & AT_SYMLINK_NOFOLLOW) {
+      return rtcache_lstat(pathname, statbuf);
+   }
+   else {
+      return rtcache_stat(pathname, statbuf);
+   }
+   
 }

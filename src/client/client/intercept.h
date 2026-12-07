@@ -25,14 +25,19 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include <dirent.h>
 
 extern int (*orig_stat)(const char *path, struct stat *buf);
+extern int (*orig_stat64)(const char *path, struct stat *buf);
 extern int (*orig_lstat)(const char *path, struct stat *buf);
+extern int (*orig_lstat64)(const char *path, struct stat *buf);
 extern int (*orig_xstat)(int vers, const char *path, struct stat *buf);
 extern int (*orig_lxstat)(int vers, const char *path, struct stat *buf);
 extern int (*orig_xstat64)(int vers, const char *path, struct stat *buf);
 extern int (*orig_lxstat64)(int vers, const char *path, struct stat *buf);
 extern int (*orig_fstat)(int fd, struct stat *buf);
+extern int (*orig_fstat64)(int fd, struct stat *buf);
 extern int (*orig_fxstat)(int vers, int fd, struct stat *buf);
 extern int (*orig_fxstat64)(int vers, int fd, struct stat *buf);
+extern int (*orig_fstatat)(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags);
+extern int (*orig_fstatat64)(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags);
 extern int (*orig_execv)(const char *path, char *const argv[]);
 extern int (*orig_execve)(const char *path, char *const argv[], char *const envp[]);
 extern int (*orig_execvp)(const char *file, char *const argv[]);
@@ -46,6 +51,7 @@ extern pid_t (*orig_fork)();
 extern pid_t (*orig_vfork)();
 extern int (*orig_open)(const char *pathname, int flags, ...);
 extern int (*orig_open64)(const char *pathname, int flags, ...);
+extern int (*orig_openat64)(int dirfd, const char *pathname, int flags, ...);
 extern FILE* (*orig_fopen)(const char *pathname, const char *mode);
 extern FILE* (*orig_fopen64)(const char *pathname, const char *mode);
 extern int (*orig_close)(int fd);
@@ -82,14 +88,20 @@ extern int (*orig_spindle_disable)();
 extern int (*orig_spindle_is_enabled)();
               
 int rtcache_stat(const char *path, struct stat *buf);
+int rtcache_stat64(const char *path, struct stat *buf);
 int rtcache_lstat(const char *path, struct stat *buf);
+int rtcache_lstat64(const char *path, struct stat *buf);
 int rtcache_xstat(int vers, const char *path, struct stat *buf);
 int rtcache_xstat64(int vers, const char *path, struct stat *buf);
 int rtcache_lxstat(int vers, const char *path, struct stat *buf);
 int rtcache_lxstat64(int vers, const char *path, struct stat *buf);
 int rtcache_fstat(int fd, struct stat *buf);
+int rtcache_fstat64(int fd, struct stat *buf);
 int rtcache_fxstat(int vers, int fd, struct stat *buf);
 int rtcache_fxstat64(int vers, int fd, struct stat *buf);
+int rtcache_fstatat(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags);
+int rtcache_fstatat64(int dirfd, const char *restrict pathname, struct stat *restrict statbuf, int flags);
+int rtcache_openat64(int dirfd, const char *pathname, int oflag, ...);
 
 int rtcache_open(const char *path, int oflag, ...);
 int rtcache_open64(const char *path, int oflag, ...);

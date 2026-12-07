@@ -40,6 +40,7 @@
 
 int (*orig_open)(const char *pathname, int flags, ...);
 int (*orig_open64)(const char *pathname, int flags, ...);
+int (*orig_openat64)(int dirfd, const char *pathname, int flags, ...);
 FILE* (*orig_fopen)(const char *pathname, const char *mode);
 FILE* (*orig_fopen64)(const char *pathname, const char *mode);
 int (*orig_close)(int fd);
@@ -270,6 +271,38 @@ int rtcache_open64(const char *path, int oflag, ...)
    debug_printf3("potential open64 redirection of %s\n", path);
 
    return open_worker(path, oflag, mode, 1);
+}
+
+static int is_absolute(const char *pathname)
+{
+   return (pathname && pathname[0] == '/');
+}
+
+int rtcache_openat64(int dirfd, const char *pathname, int oflag, ...)
+{
+   int result;
+   va_list argp;
+   mode_t mode = (mode_t) 0;
+
+   va_start(argp, oflag);
+   if (oflag & O_CREAT)
+      mode = va_arg(argp, mode_t);
+   va_end(argp);
+
+   if (!is_absolute(pathname)) {
+      if (orig_openat64) {
+         return orig_openat64(dirfd, pathname, oflag, mode);
+      }
+      result = openat(dirfd, pathname, oflag, mode);
+      if (result == -1) {
+         set_errno(errno);
+      }
+      return result;
+   }
+   
+   debug_printf3("potential openat64 redirection of %s\n", pathname);
+
+   return open_worker(pathname, oflag, mode, 1);
 }
 
 FILE *rtcache_fopen(const char *path, const char *mode)
