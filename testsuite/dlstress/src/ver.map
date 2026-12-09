@@ -1,0 +1,1 @@
+DLSTRESS_2.0 { global: versioned_fn; local: *; };

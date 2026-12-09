@@ -1,0 +1,34 @@
+Crashes (app dies under Spindle, fine natively):
+
+1. Any user library whose path contains libc., libc-, libdl. or libdl- is mistaken for libc. get_libc() in src/client/client/lookup_libc.c:115 matches by substring on l_name, so a library in .../glibc-hwcaps/x86-64-v3/, .../my-libc-build/, or named libc.helper.so gets its symbol table searched for open/close/…, all bindings are nulled, and the next intercepted libc call jumps to address 0 (or glibc reports "invalid stdio handle"). glibc-hwcaps is a standard glibc directory name, so this will hit real installs. Tests t_libcname_*, also what made t_hwcaps crash.
+
+2. A failed dlopen() of a relative path overwrites the caller's string in place. pathpatch_old_name() in client.c:447 memcpys /__not_exists/ over the first 14 bytes of the application's buffer; dlopen("nosuchdir/libnosuch.so") with a string literal segfaults, and with a heap string leaves it reading /__not_exists/osuch.so. Only when patch-ldso is off, which is the default on this build. Kills t_procstate and t_ldpath_odd early.
+
+3. Executing a shared object directly (libsoexe.so with PT_INTERP and an entry point, or /lib/x86_64-linux-gnu/libc.so.6) segfaults / trips an ld.so TLS assertion. Also with --reloc-aout=false.
+
+4. execve with argc == 0 of a relocated program segfaults in the child (t_reexec argc0 case).
+
+Behaviour differences:
+
+5. Wrong errno/dlerror text when the file exists but is unreadable: mode 0000/0111 libraries and libraries inside 0111/0000 directories return "No such file or directory" instead of "Permission denied"; a path through a regular file reports ENOENT instead of ENOTDIR; a 0111 library in a traversable directory fails under Spindle but loads natively. (Python's ctypes shows the same.)
+
+6. dlerror() embeds the cache path for non-ELF files, truncated ELFs, directories named .so, -z nodlopen libraries, and dlopen of the executable itself ("cannot dynamically load position-independent executable: /tmp/.../0-spindlens-dso-t_dlflags").
+
+7. dlopen("libdl.so.2") makes every later dlerror() return NULL — lookup_libdl_symbols rebinds orig_dlerror against the stub libdl.so.2, which has no dlerro
+r (glibc ≥ 2.34).
+
+8. Hard links to one library load twice (two handles, two constructor runs) because the cache copies break glibc's inode-based dedup.
+
+9. Server-side hang on a truncated ELF (64-byte file): filemngt_read_file fails with "File exists", the server marks the fd in error, and the client blocks forever. The runner now has a per-run timeout.
+
+10. Inode inconsistencies: the inode column in /proc/self/maps differs from stat(); fstatat()/statx() (not intercepted) disagree with stat()/fstat() on inode and mode; dlinfo(RTLD_DI_ORIGIN) returns the cache directory. readlink(path, buf, 0) returns 0 instead of EINVAL, and readlinkat(O_PATH fd, "") returns ENOENT instead of the target.
+
+11. Execute-only (0111) executables leak cache paths in /proc/self/maps because the server can't open /proc/PID/maps for translation ("Permission denied").
+
+12. Static/static-pie trampolines see a cache path in /proc/self/exe (no client inside a static binary; may be acceptable); ls -l/stat of /proc/self/exe and bash's $$/exe show the cache (fortified __readlink_chk and readlinkat are not intercepted, unlike readlink).
+
+Notes
+
+- Two native-side gotchas I had to work around in the harness: glibc crashes in dlinfo(RTLD_DI_ORIGIN) on the main program / ld.so / relative-path objects with no resolvable cwd, and getauxval() isn't usable from .preinit_array.
+- build/dlerror/dir0000 and dir0111 are intentionally unreadable; make clean fixes permissions before removing.
+- I did not look at --pushpull=pull, --reloc-aout=false or other option sets beyond the two spot checks above, per your answer.

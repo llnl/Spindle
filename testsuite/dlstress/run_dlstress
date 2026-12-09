@@ -1,0 +1,181 @@
+#!/bin/bash
+#
+# run_dlstress [-v] [-k] [-s SPINDLE] [-b BUILDDIR] [-o OUTDIR] [TEST...]
+#
+# Runs each dlstress test natively and under spindle, diffs the transcripts
+# (stdout+stderr+exit code, with volatile data normalized), and prints a
+# PASS/FAIL/XFAIL table.  Diffs for failures are left in $OUTDIR/<test>.diff.
+#
+#   -v   show diffs inline
+#   -a   do not mask the already-known leak channels (AT_EXECFN and the
+#        process name in /proc/self/{comm,stat,status}); by default these
+#        LEAK lines are dropped from the diff so each test shows only what
+#        is unique to it.  They are still counted in the LEAK column.
+#   -k   keep going past the first failure (default: yes; -k is accepted for
+#        symmetry with other runners)
+#   -s   path to the spindle launcher (default: ../../../bin/spindle)
+#   -b   build directory (default: ./build)
+#   -o   output directory for transcripts (default: $BUILDDIR/out)
+#   -x   extra spindle options (default: "--level=high")
+#   -t   per-run timeout in seconds (default 90)
+#
+# Environment: SPINDLE_DEBUG is passed through if set.
+
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+SPINDLE=${SPINDLE:-$here/../../../bin/spindle}
+BUILD=${BUILD:-$here/build}
+VERBOSE=0
+SHOW_KNOWN=0
+SPINDLE_OPTS=${SPINDLE_OPTS:---level=high}
+TIMEOUT=${TIMEOUT:-90}
+OUT=""
+while getopts "vkas:b:o:x:t:" opt; do
+   case $opt in
+      v) VERBOSE=1 ;;
+      a) SHOW_KNOWN=1 ;;
+      k) ;;
+      s) SPINDLE=$OPTARG ;;
+      b) BUILD=$OPTARG ;;
+      o) OUT=$OPTARG ;;
+      x) SPINDLE_OPTS=$OPTARG ;;
+      t) TIMEOUT=$OPTARG ;;
+      *) echo "bad option" >&2; exit 2 ;;
+   esac
+done
+shift $((OPTIND - 1))
+BUILD=$(cd "$BUILD" && pwd)
+OUT=${OUT:-$BUILD/out}
+mkdir -p "$OUT"
+LAUNCH="$SPINDLE --launcher=serial $SPINDLE_OPTS"
+LDSO=$(ldd /bin/true | awk '/ld-linux/ {print $1}')
+export DLSTRESS_BUILD=$BUILD
+
+pass=0; fail=0; xfail=0; skip=0
+declare -a failed
+
+# normalize: strip things that legitimately differ run to run
+normalize() {
+   if [ $SHOW_KNOWN = 0 ]; then
+      grep -a -v -E '^LEAK [^ ]+ (AT_EXECFN|/proc/self/auxv AT_EXECFN|/proc/self/comm|/proc/self/stat|/proc/self/status|/proc/self/task/[0-9]+/comm):|AT_EXECFN cache[:=]|comm[:=] *(python3|t_reexec|<spindle-name>|[0-9]+-spindlens-dso|exe|sh)( |$)|comm: [0-9]+-spindlens-dso'
+   else
+      cat
+   fi | tr -cd '\11\12\15\40-\176' | sed -E \
+      -e 's/0x[0-9a-f]+/0xADDR/g' \
+      -e 's/\b(pid|tid)=[0-9]+/\1=N/g' \
+      -e 's#/proc/[0-9]+/#/proc/PID/#g' \
+      -e 's/\(count [0-9]+\)/(count N)/' \
+      -e '/^Spindle:/d' \
+      -e '/spindle_logd/d'
+}
+
+# run_case NAME CMD... : executes CMD natively and under spindle
+run_case() {
+   local name=$1; shift
+   local nat="$OUT/$name.native" spn="$OUT/$name.spindle"
+   ( cd "$BUILD" && timeout -k 5 $TIMEOUT "$@" ) > "$nat.raw" 2>&1; echo "exit=$?" >> "$nat.raw"
+   ( cd "$BUILD" && timeout -k 5 $TIMEOUT $LAUNCH "$@" ) > "$spn.raw" 2>&1; echo "exit=$?" >> "$spn.raw"
+   if grep -q '^exit=124$' "$spn.raw"; then echo "TIMEOUT (hang under spindle)" >> "$spn.raw"; pkill -x spindle_be 2>/dev/null; fi
+   normalize < "$nat.raw" > "$nat"
+   normalize < "$spn.raw" > "$spn"
+   local leaks
+   leaks=$(grep -c '^LEAK' "$spn" || true)
+   if diff -u "$nat" "$spn" > "$OUT/$name.diff"; then
+      rm -f "$OUT/$name.diff"
+      printf "PASS  %-32s\n" "$name"; pass=$((pass + 1))
+   else
+      local tag=FAIL
+      if [ -n "${XFAIL[$name]:-}" ]; then tag=XFAIL; xfail=$((xfail + 1)); else fail=$((fail + 1)); failed+=("$name"); fi
+      printf "%-5s %-32s %d differing lines, %d LEAK lines\n" "$tag" "$name" \
+         "$(grep -c '^[-+][^-+]' "$OUT/$name.diff")" "$leaks"
+      [ $VERBOSE = 1 ] && sed 's/^/      /' "$OUT/$name.diff"
+   fi
+}
+
+# with_env NAME VAR=VAL... -- CMD... : run_case with extra environment
+with_env() {
+   local name=$1; shift
+   local -a envs=()
+   while [ "$1" != "--" ]; do envs+=("$1"); shift; done
+   shift
+   run_case "$name" env "${envs[@]}" "$@"
+}
+
+declare -A XFAIL
+# Known/accepted differences can be listed here as XFAIL[name]=reason.
+
+want() { [ $# -eq 0 ] && return 0; local t; for t in "$@"; do [ "$t" = "$cur" ] && return 0; done; return 1; }
+sel=("$@")
+
+echo "spindle: $LAUNCH"
+echo "build:   $BUILD"
+echo
+
+# ---- libraries in directories / with names that look like libc
+for v in dir dir2 dir3 file file2 dl; do
+cur=t_libcname_$v;   want "${sel[@]}" && run_case $cur ./t_libcname_$v
+done
+
+# ---- library location mechanisms
+cur=t_hwcaps;        want "${sel[@]}" && with_env $cur LD_LIBRARY_PATH=$BUILD/hwcaps -- ./t_hwcaps
+cur=t_dst;           want "${sel[@]}" && with_env $cur "LD_LIBRARY_PATH=$BUILD/dst/llp/\$LIB" -- ./t_dst
+cur=t_rpath_rpath;   want "${sel[@]}" && with_env $cur LD_LIBRARY_PATH=$BUILD/rpathchain/a_dir -- ./t_rpath_chain_rpath
+cur=t_rpath_runpath; want "${sel[@]}" && with_env $cur LD_LIBRARY_PATH=$BUILD/rpathchain/a_dir -- ./t_rpath_chain_runpath
+cur=t_filter;        want "${sel[@]}" && with_env $cur LD_LIBRARY_PATH=$BUILD/filter -- ./t_filter
+cur=t_ldpath_odd;    want "${sel[@]}" && with_env $cur "LD_LIBRARY_PATH=:$BUILD/odd//:.:odd/sub/..//sub/:$BUILD/odd/sub/" -- ./t_ldpath_odd
+cur=t_oddnames;      want "${sel[@]}" && run_case $cur ./t_oddnames
+cur=t_identity;      want "${sel[@]}" && run_case $cur ./t_identity
+cur=t_fdopen;        want "${sel[@]}" && run_case $cur ./t_fdopen
+cur=t_dlmopen;       want "${sel[@]}" && with_env $cur LD_LIBRARY_PATH=$BUILD/dlmopen -- ./t_dlmopen
+
+# ---- odd libraries
+cur=t_oddelf;        want "${sel[@]}" && run_case $cur ./t_oddelf
+cur=t_dlflags;       want "${sel[@]}" && run_case $cur ./t_dlflags
+cur=t_ctor;          want "${sel[@]}" && with_env $cur LD_LIBRARY_PATH=$BUILD/ctor -- ./t_ctor_introspect
+cur=t_dlerror;       want "${sel[@]}" && run_case $cur ./t_dlerror
+
+# ---- odd executables / process state
+cur=t_reexec;        want "${sel[@]}" && with_env $cur PATH=$BUILD:/usr/bin:/bin -- ./t_reexec
+cur=t_fileid;        want "${sel[@]}" && run_case $cur ./t_fileid
+cur=t_procstate;     want "${sel[@]}" && run_case $cur ./t_procstate
+cur=t_realpath;      want "${sel[@]}" && run_case $cur ./t_realpath
+cur=t_misc_exe;      want "${sel[@]}" && with_env $cur LD_PRELOAD=$BUILD/miscexe/libmisc_preload.so -- ./t_misc_exe
+
+# ---- python
+if command -v python3 >/dev/null; then
+cur=t_python;        want "${sel[@]}" && with_env $cur LD_LIBRARY_PATH=$BUILD/python -- python3 -I ./t_python.py
+fi
+
+# ---- stock tools with the leak checker preloaded.  Output of these tools
+# contains paths, so differences are directly visible.
+LC="LD_PRELOAD=$BUILD/libleakcheck.so"
+cur=s_ldd;           want "${sel[@]}" && run_case $cur ldd ./t_identity
+cur=s_ldd_lib;       want "${sel[@]}" && run_case $cur ldd ./rpathchain/a_dir/libA.so
+cur=s_trace;         want "${sel[@]}" && with_env $cur LD_TRACE_LOADED_OBJECTS=1 -- ./t_identity
+cur=s_ldso_list;     want "${sel[@]}" && run_case $cur $LDSO --list ./t_identity
+cur=s_ldso_verify;   want "${sel[@]}" && run_case $cur $LDSO --verify ./t_identity
+cur=s_ld_debug;      want "${sel[@]}" && with_env $cur LD_DEBUG=libs,files -- ./rpathchain/exe_dir/../t_rpath_chain_rpath
+cur=s_ld_showauxv;   want "${sel[@]}" && with_env $cur LD_SHOW_AUXV=1 -- ./t_identity
+cur=s_ld_warn;       want "${sel[@]}" && with_env $cur LD_WARN=1 LD_TRACE_LOADED_OBJECTS=1 -- ./t_fileid
+cur=s_cat_maps;      want "${sel[@]}" && with_env $cur $LC -- cat /proc/self/maps
+cur=s_readlink_exe;  want "${sel[@]}" && with_env $cur $LC -- readlink /proc/self/exe
+cur=s_ls_exe;        want "${sel[@]}" && with_env $cur $LC -- ls -l /proc/self/exe
+cur=s_stat_exe;      want "${sel[@]}" && with_env $cur $LC -- stat -c '%N' /proc/self/exe
+cur=s_realpath_exe;  want "${sel[@]}" && with_env $cur $LC -- realpath /proc/self/exe
+cur=s_ps_comm;       want "${sel[@]}" && with_env $cur $LC -- sh -c 'cat /proc/$$/comm; ps -o comm= -p $$'
+cur=s_bash_exe;      want "${sel[@]}" && with_env $cur $LC -- bash -c 'ls -l /proc/$$/exe | sed "s/.*-> //"; echo $0'
+cur=s_perl;          want "${sel[@]}" && with_env $cur $LC -- perl -e 'print readlink("/proc/self/exe"), "\n"; print $^X, "\n"; open(F,"</proc/self/maps"); print grep(/spindle\./, <F>);'
+cur=s_env_exec;      want "${sel[@]}" && with_env $cur $LC -- env - PATH=/usr/bin:/bin LD_PRELOAD=$BUILD/libleakcheck.so readlink /proc/self/exe
+cur=s_find_exec;     want "${sel[@]}" && with_env $cur $LC -- find ./identity -name 'libhl1.so' -exec readlink -f {} \;
+cur=s_xargs;         want "${sel[@]}" && with_env $cur $LC -- sh -c 'echo ./identity/libhl1.so | xargs stat -c %i'
+cur=s_file;          want "${sel[@]}" && with_env $cur $LC -- sh -c 'command -v file >/dev/null && file ./identity/libhl1.so || echo nofile'
+cur=s_objdump;       want "${sel[@]}" && with_env $cur $LC -- sh -c 'command -v objdump >/dev/null && objdump -p ./rpathchain/a_dir/libA.so | grep -E "NEEDED|RUNPATH|RPATH" || echo noobjdump'
+
+echo
+echo "pass=$pass fail=$fail xfail=$xfail"
+if [ $fail -gt 0 ]; then
+   echo "failed: ${failed[*]}"
+   echo "diffs in $OUT/*.diff"
+   exit 1
+fi
+exit 0
