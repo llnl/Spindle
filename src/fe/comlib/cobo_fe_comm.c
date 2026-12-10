@@ -51,13 +51,32 @@ static int read_msg(int fd, ldcs_message_t *msg)
    return 0;
 }
 
+/* Reads count failure records from the root server. */
+static void read_startup_failures(int root_fd, int count, char **hostlist, int numhosts)
+{
+   cobo_failure_t *failures = malloc(count * sizeof(cobo_failure_t));
+   int i, valid;
+
+   valid = ldcs_cobo_read_fd_timeout(root_fd, failures, count * sizeof(cobo_failure_t),
+                                     cobo_get_startup_timeout_ms()) >= 0;
+   for (i = 0; valid && i < count; i++) {
+      if (failures[i].rank < 0 || failures[i].rank >= numhosts)
+         valid = 0;
+   }
+   if (valid)
+      spindle_fe_set_init_error_failures(failures, count, hostlist);
+   else
+      spindle_fe_set_init_error("invalid startup report received");
+   free(failures);
+}
+
 int ldcs_audit_server_fe_md_open ( char **hostlist, int numhosts, unsigned int port, unsigned int num_ports,
                                    unique_id_t unique_id, 
                                    void **data  ) {
    (void)data;
    int rc=0;
    int *portlist;
-   int root_fd, ack;
+   int root_fd, reply;
    unsigned int i;
 
    assert(num_ports >= 1);
@@ -80,16 +99,29 @@ int ldcs_audit_server_fe_md_open ( char **hostlist, int numhosts, unsigned int p
       return -1;
    }
 
-   if (ldcs_cobo_read_fd_timeout(root_fd, &ack, sizeof(ack), 2 * cobo_get_startup_timeout_ms()) < 0) {
-      spindle_fe_set_init_error("Spindle servers did not acknowledge startup");
+   /* startup failure report handling */
+   errno = 0;
+   if (ldcs_cobo_read_fd_timeout(root_fd, &reply, sizeof(reply), 4 * cobo_get_startup_timeout_ms()) < 0) {
+      if (errno == ETIMEDOUT)
+         spindle_fe_set_init_error("no startup report received from server on %s within %d seconds",
+                                   hostlist[0], 4 * cobo_get_startup_timeout_ms() / 1000);
+      else
+         spindle_fe_set_init_error("server on %s exited during startup", hostlist[0]);
       return -1;
    }
-   if (ack != COBO_READY_ACK) {
-      spindle_fe_set_init_error("unexpected startup acknowledgement %d from the Spindle servers", ack);
+   if (reply == COBO_READY_ACK)
+      return 0;
+
+   /* a failed startup sends -n followed by n failure records */
+   if (reply < 0 && reply >= -numhosts) {
+      read_startup_failures(root_fd, -reply, hostlist, numhosts);
+      /* the root server waits for this close before exiting */
+      cobo_server_close();
       return -1;
    }
 
-   return 0;
+   spindle_fe_set_init_error("unexpected startup acknowledgement %d from Spindle servers", reply);
+   return -1;
 }
 
 int ldcs_audit_server_fe_md_waitfor_close()

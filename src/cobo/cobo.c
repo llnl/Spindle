@@ -58,6 +58,13 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #define COBO_CONNECT_TIMELIMIT (60) /* seconds -- wait this long before giving up for good */
 #endif
 
+#ifndef COBO_REPORT_TIMELIMITS
+#define COBO_REPORT_TIMELIMITS (2) /* multiple of connect limit to wait before reporting failure to parent*/
+#endif
+#ifndef COBO_RESULT_TIMELIMITS
+#define COBO_RESULT_TIMELIMITS (3) /* multiple of connect limit to wait to receive failure report */
+#endif
+
 #if defined(_IA64_)
 #undef htons
 #undef ntohs
@@ -106,6 +113,7 @@ static void* cobo_hostlist      = NULL;
 /* tree data structures */
 static int  cobo_parent     = -3;    /* rank of parent */
 static int  cobo_parent_fd  = -1;    /* socket to parent */
+static int  cobo_unreachable_child = -1; /* index of the child that could not be connected */
 static int* cobo_child      = NULL;  /* ranks of children */
 static int* cobo_child_fd   = NULL;  /* sockets to children */
 static int  cobo_num_child  = 0;     /* number of children */
@@ -138,6 +146,13 @@ long long cobo_now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Milliseconds left until deadline, or 0 if it has passed */
+static int cobo_ms_until(long long deadline)
+{
+    long long remaining = deadline - cobo_now_ms();
+    return remaining > 0 ? (int) remaining : 0;
 }
 
 int cobo_get_startup_timeout_ms(void)
@@ -311,8 +326,7 @@ int cobo_read_fd_w_timeout(int fd, void* buf, int size, int timeout_ms)
     while (n < size) {
         int wait_ms = -1;
         if (timeout_ms >= 0) {
-            long long remaining = deadline - cobo_now_ms();
-            wait_ms = remaining > 0 ? (int) remaining : 0;
+            wait_ms = cobo_ms_until(deadline);
         }
         int poll_rc = poll(&fds, 1, wait_ms);
         if (poll_rc < 0) {
@@ -323,6 +337,7 @@ int cobo_read_fd_w_timeout(int fd, void* buf, int size, int timeout_ms)
             return -1;
         } else if (poll_rc == 0) {
             debug_printf3("Timed out reading %d bytes from fd %d\n", size-n, fd);
+            errno = ETIMEDOUT;
             return -1;
         }
 
@@ -1035,7 +1050,8 @@ static int cobo_open_tree()
         if (cobo_child_fd[i] == -1) {
             err_printf("Failed to connect to child (rank %d) on %s failed\n",
                        c, child_hostname);
-            return -1;
+            cobo_unreachable_child = i;
+            break;
         }
 
         /* tell child what rank he is and forward the hostname table to him */
@@ -1044,13 +1060,18 @@ static int cobo_open_tree()
         if (forward != COBO_SUCCESS) {
             err_printf("Failed to forward hostname table to child (rank %d) on %s failed\n",
                        c, child_hostname);
-            return -1;
+            close(cobo_child_fd[i]);
+            cobo_unreachable_child = i;
+            break;
         }
-
-        /* free the child hostname string */
-        free(child_hostname);
     }
 
+    /* mark fd for children not attempted due to earlier failure */
+    for (; i < cobo_num_child; i++)
+        cobo_child_fd[i] = -1;
+
+    for (i = 0; i < cobo_num_child; i++)
+        free(child_names[i]);
     free(child_names);
 
     /* we've got the connection to our parent, so close the listening socket */
@@ -1172,6 +1193,107 @@ static int cobo_allreduce_max_int_tree(int* sendbuf, int* recvbuf)
         return -1;
 
     return rc;
+}
+
+/* Read child i's startup report, waiting until deadline.
+ * Output returned in *failures; return value is the  number of failure records returned. */
+static int cobo_read_child_status(int i, long long deadline, cobo_failure_t* failures)
+{
+    int fd = cobo_child_fd[i];
+    int first = cobo_child[i];
+    int last = first + cobo_child_incl[i] - 1;
+    int header, count, j, code;
+
+    errno = 0;
+    if (cobo_read_fd_w_timeout(fd, &header, sizeof(header), cobo_ms_until(deadline)) < 0)
+        goto failed;
+
+    /* exit early if no failures were reported */
+    if (header == COBO_TREE_OK)
+        return 0;
+
+    count = -header;
+    /* check that number of reported failures makes sense. */
+    if (count < 1 || count > cobo_child_incl[i])
+        goto failed;
+
+    /* read failure reports */
+    if (cobo_read_fd_w_timeout(fd, failures, count * sizeof(cobo_failure_t), cobo_ms_until(deadline)) < 0)
+        goto failed;
+
+    /* check that the ranks that reported failures actually exist */
+    for (j = 0; j < count; j++) {
+        if (failures[j].rank < first || failures[j].rank > last)
+            goto failed;
+    }
+    return count;
+
+  failed:
+    code = (errno == ETIMEDOUT) ? COBO_STATUS_TIMEOUT : COBO_STATUS_CLOSED;
+    err_printf("No valid startup status received from child (rank %d)%s\n", first,
+               code == COBO_STATUS_TIMEOUT ? " (timeout)" : "(invalid value)");
+    failures[0] = (cobo_failure_t) { first, code };
+    close(fd);
+    cobo_child_fd[i] = -1;
+    return 1;
+}
+
+/* Write a startup report, either:
+ *  - COBO_TREE_OK if no failures occurred, or
+ *  - -n followed by n failure records. */
+static void cobo_write_report(int fd, cobo_failure_t* failures, int n)
+{
+    int header = n ? -n : COBO_TREE_OK;
+    if (cobo_write_fd(fd, &header, sizeof(header)) >= 0 && n)
+        cobo_write_fd(fd, failures, n * sizeof(cobo_failure_t));
+}
+
+/* Forward startup failures up the tree to the root.
+ * On failure, rank 0 sends the failures to the FE instead of the ready message. 
+ * Returns COBO_SUCCESS if every rank started successfully, or
+ * returns -1 if any rank failed to start. */
+static int cobo_status_tree()
+{
+    cobo_failure_t* failures = (cobo_failure_t*) cobo_malloc((cobo_num_child_incl + 1) * sizeof(cobo_failure_t),
+                                                             "Failure records in cobo_status_tree");
+
+    long long deadline = cobo_now_ms() + COBO_REPORT_TIMELIMITS * cobo_get_startup_timeout_ms();
+    int n = 0, result, i;
+
+    /* process children from last to first, which gives ascending rank order */
+    for (i = cobo_num_child - 1; i >= 0; i--) {
+        if (i == cobo_unreachable_child)
+            failures[n++] = (cobo_failure_t) { cobo_child[i], COBO_STATUS_UNREACHABLE };
+        else if (cobo_child_fd[i] != -1)
+            n += cobo_read_child_status(i, deadline, failures + n);
+    }
+
+    if (cobo_me != 0) {
+        /* non-root */
+        cobo_write_report(cobo_parent_fd, failures, n);
+        if (cobo_read_fd_w_timeout(cobo_parent_fd, &result, sizeof(result),
+                                   COBO_RESULT_TIMELIMITS * cobo_get_startup_timeout_ms()) < 0) {
+            debug_printf3("No startup result from parent\n");
+            result = COBO_TREE_FAILED;
+        }
+    } else if (n) {
+        /* tree root -- the root's parent is the FE */
+        cobo_write_report(cobo_parent_fd, failures, n);
+        /* wait for the FE to close before status broadcast */
+        int ignored;
+        cobo_read_fd_w_timeout(cobo_parent_fd, &ignored, sizeof(ignored), cobo_get_startup_timeout_ms());
+        result = COBO_TREE_FAILED;
+    } else {
+        result = COBO_TREE_OK;
+    }
+
+    for (i = 0; i < cobo_num_child; i++) {
+        if (cobo_child_fd[i] != -1)
+            cobo_write_fd(cobo_child_fd[i], &result, sizeof(result));
+    }
+
+    cobo_free(failures);
+    return (result == COBO_TREE_OK) ? COBO_SUCCESS : -1;
 }
 
 /* gather sendcount bytes from sendbuf on each task into recvbuf on rank 0 */
@@ -1609,8 +1731,8 @@ int cobo_open(uint64_t sessionid, int* portlist, int num_ports, int* rank, int* 
         return -1;
     }
 
-    /* need to check that tree opened successfully before returning, so do a barrier */
-    if (cobo_barrier() != COBO_SUCCESS) {
+    /* need to check that tree opened successfully before returning */
+    if (cobo_status_tree() != COBO_SUCCESS) {
         err_printf("Failed to open tree\n");
         return -1;
     }
@@ -1749,6 +1871,7 @@ int cobo_server_close()
     /* close the socket to our child */
     if (cobo_root_fd != -1) {
         close(cobo_root_fd);
+        cobo_root_fd = -1;
     }
 
     /* free data structures */

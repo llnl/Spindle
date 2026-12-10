@@ -85,6 +85,20 @@ typedef enum{
     NUM_COBO_OP
 } cobo_op_t;
 
+/* Startup status sent up the server tree.  A rank sends COBO_TREE_OK, or
+   -n followed by n failure records for ranks its subtree saw fail.  Rank 0
+   then sends COBO_TREE_OK or COBO_TREE_FAILED back down. */
+#define COBO_TREE_FAILED        0
+#define COBO_TREE_OK            1
+#define COBO_STATUS_UNREACHABLE 2
+#define COBO_STATUS_CLOSED      3
+#define COBO_STATUS_TIMEOUT     4
+
+typedef struct cobo_failure {
+    int32_t rank;
+    int32_t code;
+} cobo_failure_t;
+
 /*
  * ==========================================================================
  * ==========================================================================

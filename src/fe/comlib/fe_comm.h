@@ -35,6 +35,10 @@ int ldcs_audit_server_fe_broadcast(ldcs_message_t *msg, void *data);
 /* Record an error message for spindleInitFE. Accepts printf-style format specifiers */
 void spindle_fe_store_init_error(const char *format, ...);
 
+/* Record an error message for spindleInitFE listing the servers that failed to start. */
+struct cobo_failure;
+void spindle_fe_set_init_error_failures(const struct cobo_failure *failures, int count, char **hostlist);
+
 #if defined(__cplusplus)
 }
 #endif

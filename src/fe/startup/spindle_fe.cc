@@ -325,6 +325,30 @@ const char *spindleGetInitFEError()
    return init_error.empty() ? NULL : init_error.c_str();
 }
 
+void spindle_fe_set_init_error_failures(const cobo_failure_t *failures, int count, char **hostlist)
+{
+   const int max_lines = 10;
+   stringstream ss;
+   ss << "Spindle servers failed to start:";
+   for (int i = 0; i < count && i < max_lines; i++) {
+      const char *reason;
+      switch (failures[i].code) {
+         case COBO_STATUS_UNREACHABLE: reason = "could not be reached"; break;
+         case COBO_STATUS_CLOSED: reason = "exited during startup"; break;
+         case COBO_STATUS_TIMEOUT:
+            reason = "did not report before timeout";
+            break;
+         default: reason = "unknown failure"; break;
+      }
+      ss << "\n  " << hostlist[failures[i].rank] << " (rank " << failures[i].rank << "): " << reason;
+   }
+   if (count > max_lines)
+      ss << "\n  (" << (count - max_lines) << " additional failures omitted)";
+
+   spindle_fe_store_init_error("%s", ss.str().c_str());
+   err_printf("%s\n", ss.str().c_str());
+}
+
 static void printFlag(opt_t &opts, opt_t flag, const char *str, stringstream &ss)
 {
    if (!(opts & flag))
