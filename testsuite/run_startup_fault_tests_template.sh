@@ -10,7 +10,8 @@
 #   --session:    run session tests instead of standard tests (requires flux)
 #
 # Injects startup faults into the Spindle servers and checks that startup
-# ends with a nonzero status within a deadline instead of hanging.
+# ends with a nonzero status within a deadline instead of hanging, and that
+# the error message lists the failed server(s).
 
 set -u
 
@@ -46,20 +47,26 @@ pass() { echo "PASS: $1"; PASSED=$((PASSED + 1)); }
 fail() { echo "FAIL: $1"; FAILED=$((FAILED + 1)); }
 
 # Table of test cases to run
-# Special values in environment variables:
-#   @MID@:       an interior rank that has children
+#   name:        name of test to run
+#   env vars:    env vars to set while running test
+#   result:      success if startup should succeed; failure if startup should fail
+#   message:     if startup should fail, output should contain this string
+# Special values in environment variables and messages:
+#   @MID@:       rank 0's first child that has children
+#   @MID_HOST@:  the hostname of node @MID@
 #   @LAST@:      the last rank
 #   @LAST_HOST@: the hostname of the last node
 #   @HALF@:      half the time limit
 CASES_TABLE=(
-# name             ; environment variables                                                                         ; expected result
- 'baseline         ;                                                                                               ; success'
- 'delay-rank-tree  ; SPINDLE_TEST_BE_STALL=@MID@ SPINDLE_TEST_BE_STALL_SECS=@HALF@ SPINDLE_TEST_BE_FAULT_PHASE=tree ; success'
- 'exit-host-early  ; SPINDLE_TEST_BE_EXIT_HOSTS=@LAST_HOST@                                                        ; failure'
- 'exit-rank-tree   ; SPINDLE_TEST_BE_EXIT=@MID@ SPINDLE_TEST_BE_FAULT_PHASE=tree                                   ; failure'
- 'stall-rank-tree  ; SPINDLE_TEST_BE_STALL=@MID@ SPINDLE_TEST_BE_FAULT_PHASE=tree                                  ; failure'
- 'exit-rank-ready  ; SPINDLE_TEST_BE_EXIT=@LAST@ SPINDLE_TEST_BE_FAULT_PHASE=ready                                 ; failure'
- 'stall-rank-ready ; SPINDLE_TEST_BE_STALL=@LAST@ SPINDLE_TEST_BE_FAULT_PHASE=ready                                ; failure'
+# name              ; environment variables                                                                         ; expected result ; expected message
+ 'baseline          ;                                                                                               ; success ;'
+ 'delay-rank-tree   ; SPINDLE_TEST_BE_STALL=@MID@ SPINDLE_TEST_BE_STALL_SECS=@HALF@ SPINDLE_TEST_BE_FAULT_PHASE=tree ; success ;'
+ 'exit-host-early   ; SPINDLE_TEST_BE_EXIT_HOSTS=@LAST_HOST@                                                        ; failure ; @LAST_HOST@ (rank @LAST@): could not be reached'
+ 'exit-host-sibling ; SPINDLE_TEST_BE_EXIT_HOSTS=@MID_HOST@                                                         ; failure ; @MID_HOST@ (rank @MID@): could not be reached'
+ 'exit-rank-tree    ; SPINDLE_TEST_BE_EXIT=@MID@ SPINDLE_TEST_BE_FAULT_PHASE=tree                                   ; failure ; @MID_HOST@ (rank @MID@): exited during startup'
+ 'stall-rank-tree   ; SPINDLE_TEST_BE_STALL=@MID@ SPINDLE_TEST_BE_FAULT_PHASE=tree                                  ; failure ; @MID_HOST@ (rank @MID@): did not report before timeout'
+ 'exit-rank-ready   ; SPINDLE_TEST_BE_EXIT=@LAST@ SPINDLE_TEST_BE_FAULT_PHASE=ready                                 ; failure ; did not report ready'
+ 'stall-rank-ready  ; SPINDLE_TEST_BE_STALL=@LAST@ SPINDLE_TEST_BE_FAULT_PHASE=ready                                ; failure ; did not report ready'
 )
 
 trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; echo "${s%"${s##*[![:space:]]}"}"; }
@@ -79,7 +86,7 @@ parse_args() {
       serial) NODES=1 ;;
       flux|slurm|slurm-plugin)
          [[ "$NODES" =~ ^[1-9][0-9]*$ ]] || die "--nodes=N required"
-         [ "$NODES" -ge 3 ] || die "--nodes must be at least 3 so that @MID@ has children" ;;
+         [ "$NODES" -ge 3 ] || die "--nodes must be at least 3 so that node @MID@ has children" ;;
       *) die "unknown launcher '$LAUNCHER'" ;;
    esac
    if (( SESSION )) && [ "$LAUNCHER" != flux ]; then
@@ -102,14 +109,19 @@ on_all_nodes() {
    esac
 }
 
-# Get hostname of last node of the allocation
-last_host() {
+# List the hostnames of the allocation, one per line, in server rank order
+hosts_by_rank() {
    case "$LAUNCHER" in
-      serial)             hostname ;;
-      flux)               flux exec -r $((NODES - 1)) hostname ;;
-      slurm|slurm-plugin) salloc -N"$NODES" -n"$NODES" \
-                             srun -N1 -n1 --relative=$((NODES - 1)) hostname 2>/dev/null ;;
+      serial)       hostname ;;
+      flux)         flux exec -r all -l hostname | sort -n | cut -d' ' -f2 ;;
+      slurm)        on_all_nodes hostname | LC_ALL=C sort ;;
+      slurm-plugin) salloc -N"$NODES" -n"$NODES" srun -l hostname 2>/dev/null | sort -n | cut -d' ' -f2 ;;
    esac
+}
+
+# Count the distinct servers that are marked as having failed during startup
+count_failed_servers() {
+   grep -Eo '[^[:space:]]+ \(rank [0-9]+\): ' "$1" | sort -u | wc -l
 }
 
 # Count TCP sockets listening on port range
@@ -139,8 +151,6 @@ session_published() {
 }
 
 # True if the session is still published and has a server on every node.
-# A job run after the session has gone falls back to a non-session launch
-# and succeeds.
 session_alive() {
    local n
    session_published || return 1
@@ -159,7 +169,7 @@ end_session() {
    wait_for_session_removal
 }
 
-# Create FIFOs for a client that never connects: make_stale_fifos PID SUFFIX...
+# Create FIFOs to simulate a client that never connects: make_stale_fifos PID SUFFIX...
 make_stale_fifos() {
    local d pid=$1 s
    shift
@@ -169,7 +179,7 @@ make_stale_fifos() {
       done
 }
 
-# Sum the numbers read one per line; other lines (launcher noise) are ignored
+# Sum the numbers read one per line
 sum_lines() {
    local line sum=0
    while read -r line || [ -n "$line" ]; do
@@ -203,6 +213,7 @@ substitute() {
    s="${s//@LAST@/$LAST}"
    s="${s//@HALF@/$((TIMELIMIT / 2))}"
    s="${s//@LAST_HOST@/$LAST_HOST}"
+   s="${s//@MID_HOST@/$MID_HOST}"
    echo "$s"
 }
 
@@ -224,7 +235,12 @@ check_leftovers() {
 }
 
 run_case() {
-   local name="$1" envs="$2" expect="$3" out rc start elapsed
+   local name="$1" envs="$2" expect="$3" message="$4" out rc start elapsed
+   local check_error=1 check_message=0
+   # TODO remove special case once Slurm plugin can write its own message
+   [ "$LAUNCHER" = slurm-plugin ] && check_error=0
+   # Check error if we expect a message and the launcher is not serial 
+   (( check_error )) && [ -n "$message" ] && [ "$LAUNCHER" != serial ] && check_message=1
    local -a case_env
    read -ra case_env <<< "$envs"
    out="$SCRATCH/$name.log"
@@ -244,10 +260,12 @@ run_case() {
       fail "$name: startup failure unexpectedly returned 0 (log $out)"
    elif [ $elapsed -gt $FAIL_WITHIN ]; then
       fail "$name: failure took ${elapsed}s, longer than limit ${FAIL_WITHIN}s (log $out)"
-   # Under the Slurm plugin the FE's output goes to /dev/null
-   # TODO remove special case once Slurm plugin can write its own message
-   elif [ "$LAUNCHER" != slurm-plugin ] && ! grep -Eq "$STARTUP_ERROR_RE" "$out"; then
+   elif (( check_error )) && ! grep -Eq "$STARTUP_ERROR_RE" "$out"; then
       fail "$name: no startup error message (log $out)"
+   elif (( check_message )) && ! grep -Fq -- "$message" "$out"; then
+      fail "$name: expected message '$message' (log $out)"
+   elif (( check_message )) && [ "$(count_failed_servers "$out")" -gt 1 ]; then
+      fail "$name: more than one server listed as failed but only 1 expected (log $out)"
    elif check_leftovers "$name"; then
       pass "$name (rc=$rc, ${elapsed}s)"
    fi
@@ -274,15 +292,21 @@ session_exit_host_early() {
    wait_for_session_removal
 }
 
-# A client that died mid-connect must not block the session's servers:
-# session_stale_fifo NAME PID SUFFIX...
-session_stale_fifo() {
+# Create FIFOs on every node to simulate clients that failed during startup: stale_fifos PID SUFFIX...
+stale_fifos() {
+   on_all_nodes "$(declare -f make_stale_fifos); make_stale_fifos $*" >/dev/null 2>&1
+}
+
+# A successful job which is run in a session must both succeed and leave the session running.
+# SETUP is run between starting the session and running the job:
+# session_job NAME SETUP...
+session_job() {
    local name=$1 out rc sid alive
    shift
    out="$SCRATCH/$name.log"
    sid=$("$SPINDLE" --start-session 2>"$SCRATCH/$name-start.log") || {
       fail "$name: could not start session"; return; }
-   on_all_nodes "$(declare -f make_stale_fifos); make_stale_fifos $*" >/dev/null 2>&1
+   "$@"
    timeout -k 10 "$BOUND" "${CMD[@]}" >"$out" 2>&1
    rc=$?
    session_alive; alive=$?
@@ -296,34 +320,15 @@ session_stale_fifo() {
    fi
 }
 
-# A session left idle past every startup wait must still run a job
-session_idle() {
-   local name=session-idle out rc sid alive
-   local idle=$((TIMELIMIT + 10))
-   out="$SCRATCH/$name.log"
-   sid=$("$SPINDLE" --start-session 2>"$SCRATCH/$name-start.log") || {
-      fail "$name: could not start session"; return; }
-   sleep "$idle"
-   timeout -k 10 "$BOUND" "${CMD[@]}" >"$out" 2>&1
-   rc=$?
-   session_alive; alive=$?
-   end_session "$sid"
-   if [ $rc -ne 0 ]; then
-      fail "$name: rc=$rc after ${idle}s idle (log $out)"
-   elif [ $alive -ne 0 ]; then
-      fail "$name: session servers did not survive ${idle}s idle (log $out)"
-   else
-      pass "$name (idle ${idle}s)"
-   fi
-}
-
 parse_args "$@"
 set_time_bounds
 set_launch_cmd
 MID=$((NODES / 2))
 LAST=$((NODES - 1))
-LAST_HOST=$(last_host)
-[ -n "$LAST_HOST" ] || die "could not determine the last node's hostname"
+mapfile -t HOSTS < <(hosts_by_rank)
+[ "${#HOSTS[@]}" -eq "$NODES" ] || die "could not determine the allocation's hostnames"
+MID_HOST="${HOSTS[MID]}"
+LAST_HOST="${HOSTS[LAST]}"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/startup_fault.XXXXXX") || die "can't create scratch dir"
 cd "$TESTDIR" || die "can't cd to $TESTDIR"
 export COBO_CONNECT_TIMELIMIT="$TIMELIMIT" SPINDLE_READY_TIMELIMIT="$READY_WAIT"
@@ -331,16 +336,16 @@ export COBO_CONNECT_TIMELIMIT="$TIMELIMIT" SPINDLE_READY_TIMELIMIT="$READY_WAIT"
 if (( SESSION )); then
    selected session-exit-host-early && session_exit_host_early
    # Client died after creating both FIFOs: the server's open of -0 gets ENXIO
-   selected session-stale-fifo && session_stale_fifo session-stale-fifo 999999 0 1
-   # Only -1 was created: the server's open of -0 gets ENOENT
-   selected session-stale-fifo1 && session_stale_fifo session-stale-fifo1 999998 1
-   selected session-idle && session_idle
+   selected session-stale-fifo && session_job session-stale-fifo stale_fifos 999999 0 1
+   selected session-stale-fifo1 && session_job session-stale-fifo1 stale_fifos 999998 1
+   # Startup time limit should not kill a functional but idle session
+   selected session-idle && session_job session-idle sleep $((TIMELIMIT + 10))
 else
    for entry in "${CASES_TABLE[@]}"; do
-      IFS=';' read -r name envs expect <<< "$entry"
-      name=$(trim "$name"); envs=$(trim "$envs"); expect=$(trim "$expect")
+      IFS=';' read -r name envs expect message <<< "$entry"
+      name=$(trim "$name"); envs=$(trim "$envs"); expect=$(trim "$expect"); message=$(trim "$message")
       selected "$name" || continue
-      run_case "$name" "$(substitute "$envs")" "$expect"
+      run_case "$name" "$(substitute "$envs")" "$expect" "$(substitute "$message")"
    done
 fi
 
