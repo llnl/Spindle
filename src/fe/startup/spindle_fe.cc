@@ -26,6 +26,8 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include "config_mgr.h"
 
 #include <string>
+#include <cstdarg>
+#include <cstdio>
 #include <cassert>
 #include <pwd.h>
 #include <stdlib.h>
@@ -306,6 +308,22 @@ int fillInSpindleArgsCmdlineFE(spindle_args_t *params, unsigned int options, int
 }
 
 static void *md_data_ptr;
+static string init_error;
+
+void spindle_fe_store_init_error(const char *format, ...)
+{
+   char buffer[4096];
+   va_list ap;
+   va_start(ap, format);
+   vsnprintf(buffer, sizeof(buffer), format, ap);
+   va_end(ap);
+   init_error = buffer;
+}
+
+const char *spindleGetInitFEError()
+{
+   return init_error.empty() ? NULL : init_error.c_str();
+}
 
 static void printFlag(opt_t &opts, opt_t flag, const char *str, stringstream &ss)
 {
@@ -367,6 +385,7 @@ static void printSpindleFlags(opt_t opts) {
 
 int spindleInitFE(const char **hosts, spindle_args_t *params)
 {
+   init_error.clear();
    if (params->opts & OPT_OFF)
       return 0;
    
@@ -385,6 +404,7 @@ int spindleInitFE(const char **hosts, spindle_args_t *params)
       preload_msg = parsePreloadFile(preload_file);
       if (!preload_msg) {
          fprintf(stderr, "Failed to parse preload file %s\n", preload_file.c_str());
+         spindle_fe_set_init_error("failed to parse preload file %s", preload_file.c_str());
          return -1;
       }
    }
@@ -431,13 +451,13 @@ int spindleInitFE(const char **hosts, spindle_args_t *params)
    result = ldcs_audit_server_fe_broadcast(&msg, md_data_ptr);
    free(param_buffer);
    if (result == -1) {
-      err_printf("Could not send settings to Spindle servers\n");
+      spindle_fe_set_init_error("could not send settings to the Spindle servers");
       goto fail;
    }
 
    /* Wait for servers to indicate startup */
    if (!sendAndWaitForAlive()) {
-      err_printf("Spindle servers did not report ready\n");
+      spindle_fe_set_init_error("Spindle servers did not report ready");
       goto fail;
    }
 
@@ -447,14 +467,14 @@ int spindleInitFE(const char **hosts, spindle_args_t *params)
       result = ldcs_audit_server_fe_broadcast(preload_msg, md_data_ptr);
       cleanPreloadMsg(preload_msg);
       if (result == -1) {
-         err_printf("Could not send preload list to Spindle servers\n");
+         spindle_fe_set_init_error("could not send the preload list to the Spindle servers");
          return -1;
       }
 
       /* The root server accepts no client connections while it reads the
        * preload files, so the job must not start until it is done. */
       if (ldcs_audit_server_fe_md_waitfor_preload() == -1) {
-         err_printf("Spindle servers did not finish the preload\n");
+         spindle_fe_set_init_error("Spindle servers did not finish the preload");
          return -1;
       }
    }

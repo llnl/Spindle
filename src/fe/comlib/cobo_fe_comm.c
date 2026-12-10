@@ -71,21 +71,21 @@ int ldcs_audit_server_fe_md_open ( char **hostlist, int numhosts, unsigned int p
    rc = cobo_server_open(unique_id, hostlist, numhosts, portlist, num_ports);
    free(portlist);
    if (rc != COBO_SUCCESS) {
-      err_printf("Could not connect to the root Spindle server\n");
+      spindle_fe_set_init_error("could not connect to the Spindle server on %s", hostlist[0]);
       return -1;
    }
 
    if (cobo_server_get_root_socket(&root_fd) != COBO_SUCCESS) {
-      err_printf("Failed to establish connection to the root Spindle server\n");
+      spindle_fe_set_init_error("could not connect to the Spindle server on %s", hostlist[0]);
       return -1;
    }
 
    if (ldcs_cobo_read_fd_timeout(root_fd, &ack, sizeof(ack), 2 * cobo_get_startup_timeout_ms()) < 0) {
-      err_printf("Spindle servers did not acknowledge startup\n");
+      spindle_fe_set_init_error("Spindle servers did not acknowledge startup");
       return -1;
    }
    if (ack != COBO_READY_ACK) {
-      err_printf("Unexpected startup ack message %d from Spindle servers\n", ack);
+      spindle_fe_set_init_error("unexpected startup acknowledgement %d from the Spindle servers", ack);
       return -1;
    }
 

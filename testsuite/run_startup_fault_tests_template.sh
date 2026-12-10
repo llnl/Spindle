@@ -34,6 +34,10 @@ LEFTOVER_WAIT=$((READY_WAIT + 5))
 PORT_LO="${SPINDLE_TEST_PORT_LO:-21940}"
 PORT_HI="${SPINDLE_TEST_PORT_HI:-22189}"
 
+# A failed startup should print an error beginning with one of the listed prefixes,
+# followed by an error reason
+STARTUP_ERROR_RE='(Spindle startup failed|spindleInitFE error): [^[:space:]]'
+
 PASSED=0
 FAILED=0
 
@@ -240,8 +244,10 @@ run_case() {
       fail "$name: startup failure unexpectedly returned 0 (log $out)"
    elif [ $elapsed -gt $FAIL_WITHIN ]; then
       fail "$name: failure took ${elapsed}s, longer than limit ${FAIL_WITHIN}s (log $out)"
-   elif [ "$LAUNCHER" = flux ] && ! grep -q "spindleInitFE error" "$out"; then
-      fail "$name: FE did not report an expected failure (log $out)"
+   # Under the Slurm plugin the FE's output goes to /dev/null
+   # TODO remove special case once Slurm plugin can write its own message
+   elif [ "$LAUNCHER" != slurm-plugin ] && ! grep -Eq "$STARTUP_ERROR_RE" "$out"; then
+      fail "$name: no startup error message (log $out)"
    elif check_leftovers "$name"; then
       pass "$name (rc=$rc, ${elapsed}s)"
    fi

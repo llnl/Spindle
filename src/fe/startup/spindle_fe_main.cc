@@ -156,6 +156,8 @@ int main(int argc, char *argv[])
             int iresult = spindleInitFE(hosts, params);
             if (iresult == -1) {
                err_printf("spindleInitFE returned an error\n");
+               const char *reason = spindleGetInitFEError();
+               fprintf(stderr, "Spindle startup failed: %s\n", reason ? reason : "unknown error");
                launcher->handleShutdown();
                return -1;
             }
@@ -241,6 +243,8 @@ int main(int argc, char *argv[])
          int iresult = spindleInitFE(hosts, params);
          if (iresult == -1) {
             err_printf("[LMON FE] spindleInitFE returned an error\n");
+            const char *reason = spindleGetInitFEError();
+            fprintf(stderr, "Spindle startup failed: %s\n", reason ? reason : "unknown error");
             launcher->handleShutdown();
             return -1;
          }

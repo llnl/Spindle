@@ -312,9 +312,11 @@ static void run_spindle_frontend (struct spindle_ctx *ctx)
       return;
    }
 
-   /* Blocks untile backends connect */
-   if (spindleInitFE ((const char **) ctx->hosts, &ctx->params) < 0)
-      err_printf(1, "spindleInitFE error\n");
+   /* Blocks until backends connect */
+   if (spindleInitFE ((const char **) ctx->hosts, &ctx->params) < 0) {
+      const char *reason = spindleGetInitFEError();
+      err_printf(1, "spindleInitFE error: %s\n", reason ? reason : "unknown error");
+   }
    debug_printf(2, "started spindle frontend\n");
 }
 

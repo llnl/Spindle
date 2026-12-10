@@ -1309,7 +1309,8 @@ static int launchFE(char **hostlist, spindle_args_t *params)
    sdprintf(1, "Initializing FE on pid %d with unique_id %lu\n", (int) getpid(), params->unique_id);
    result = spindleInitFE((const char **) hostlist, params);
    if (result == -1) {
-      sdprintf(1, "ERROR: Could not launch FE.  Spindle will likely hang.\n");
+      const char *reason = spindleGetInitFEError();
+      sdprintf(1, "ERROR: Could not launch FE: %s.  Spindle will likely hang.\n", reason ? reason : "unknown error");
       exit(-1);
    }
 
