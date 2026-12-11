@@ -14,8 +14,16 @@
 #
 # Both are exercised through TMPDIR, because the helper rejects a TMPDIR that is on a remote
 # filesystem ("not a local, writeable filesystem") and falls back to /tmp; which of the two
-# happens tells us how the mount table was read.  (A commpaths entry containing a space cannot be
-# used for the space case: expanding it is a separate matter, see CLAUDE.md.)
+# happens tells us how the mount table was read.  (A commpaths entry cannot be used for the
+# space case: Spindle itself fails on a commpath containing a space, so the helper would add an
+# unrelated warning; see "KNOWN SPINDLE BUGS" in the man page.)
+#
+# Layout of the fake machine, built under a scratch directory $WORK:
+#     $WORK/local              a local filesystem (xfs); also where TMPDIR points
+#     $WORK/local/with space   a directory whose name needs the \040 escape
+#     $WORK/local/stacked      a directory that is a mount point in checks 2 and 3
+# The control run must succeed first; if it does not, the environment is unusable and the test
+# SKIPs rather than reporting a misleading failure.
 #
 # A mount table is substituted (SPINDLE_CONFIG_HELPER_MOUNTS) so the test does not depend on what
 # the machine running it has mounted.

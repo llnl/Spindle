@@ -13,6 +13,12 @@
 # A mount table is substituted (SPINDLE_CONFIG_HELPER_MOUNTS) so the test does not depend on
 # what the machine running it has mounted.
 #
+# Sections 1-5: the unusable values above, the "kept but doubtful" case, and defaults alone.
+# Section 6: a path whose only covering mount is "/" (an old lookup bug made "/" match nothing).
+# Section 7: /dev/shm (an old bug treated everything beneath it as a kernel filesystem).
+# Sections 6 and 7 replace the mount table, so they must stay after the sections that rely on
+# the table written at the top of the body.
+#
 # Usage: HELPER=/path/to/spindle-config-helper unusable_paths_test.sh
 #   SPINDLE_TEST_LAUNCHER   optional prefix command (e.g. "srun -n1")
 # Exit status: 0 pass, 77 skipped, anything else fails.

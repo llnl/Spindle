@@ -10,6 +10,11 @@
 # The test substitutes a mount table (SPINDLE_CONFIG_HELPER_MOUNTS) that puts a remote
 # filesystem under /var, so it does not depend on what the machine running it has mounted.
 #
+# The helper lists the REAL top-level directories of the machine running the test (/bin, /etc,
+# ...), judging each against the fake mount table.  So the checks name only directories that every
+# Linux system has (/var, /usr, /tmp, /proc), and the fake table decides which of them are remote.
+# Sections: 1-4 defaults only; 5 a path the user adds; 6 a remote root filesystem (NFS root).
+#
 # Usage: HELPER=/path/to/spindle-config-helper local_prefix_test.sh
 #   SPINDLE_TEST_LAUNCHER   optional prefix command (e.g. "srun -n1")
 # Exit status: 0 pass, 77 skipped, anything else fails.
@@ -75,13 +80,13 @@ cat > "$WORK/mounts_nfsroot" <<MOUNTS
 nfsserver:/root / nfs rw 0 0
 local-disk $WORK xfs rw 0 0
 MOUNTS
-env TMPDIR="$WORK" SPINDLE_CONFIG_HELPER_MOUNTS="$WORK/mounts_nfsroot" $SPINDLE_TEST_LAUNCHER "$HELPER" > "$WORK/out5" 2>&1
-grep -q '^local-prefix' "$WORK/out5" || { echo "SKIP: no local-prefix line with NFS-root table:"; head -12 "$WORK/out5"; exit 77; }
-val5=$(prefix_value "$WORK/out5")
-in_list "/var" "$val5"; [ $? -ne 0 ]; check "NFS root: /var is not listed as node-local" $?
-in_list "/usr" "$val5"; [ $? -ne 0 ]; check "NFS root: /usr is not listed as node-local" $?
-grep -q '^# NOTE: Not including default entry /var/.*remote nfs filesystem is mounted at /' "$WORK/out5"
+env TMPDIR="$WORK" SPINDLE_CONFIG_HELPER_MOUNTS="$WORK/mounts_nfsroot" $SPINDLE_TEST_LAUNCHER "$HELPER" > "$WORK/out6" 2>&1
+grep -q '^local-prefix' "$WORK/out6" || { echo "SKIP: no local-prefix line with NFS-root table:"; head -12 "$WORK/out6"; exit 77; }
+val6=$(prefix_value "$WORK/out6")
+in_list "/var" "$val6"; [ $? -ne 0 ]; check "NFS root: /var is not listed as node-local" $?
+in_list "/usr" "$val6"; [ $? -ne 0 ]; check "NFS root: /usr is not listed as node-local" $?
+grep -q '^# NOTE: Not including default entry /var/.*remote nfs filesystem is mounted at /' "$WORK/out6"
 check "NFS root: the omission is explained, naming the mount at /" $?
-in_list "/proc" "$val5"; check "NFS root: kernel filesystems (/proc) are still listed" $?
+in_list "/proc" "$val6"; check "NFS root: kernel filesystems (/proc) are still listed" $?
 
 exit $fail

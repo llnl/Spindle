@@ -16,6 +16,12 @@
 # A mount table is substituted (SPINDLE_CONFIG_HELPER_MOUNTS) so the test does not depend on
 # what the machine running it has mounted.
 #
+# Fake machine, built under a scratch directory $WORK:
+#     $WORK           local filesystem (xfs); TMPDIR points here
+#     $WORK/ok        a good local directory
+#     $WORK/remote    an NFS mount; $WORK/remote/comm is a directory on it
+# Each section writes a spindle.conf into a fake HOME, runs the helper, and greps its output.
+#
 # Usage: HELPER=/path/to/spindle-config-helper dropped_paths_test.sh
 #   SPINDLE_TEST_LAUNCHER   optional prefix command (e.g. "srun -n1")
 # Exit status: 0 pass, 77 skipped, anything else fails.
@@ -34,7 +40,8 @@ in_list() { case ":$2:" in *":$1:"*) return 0;; *) return 1;; esac; }
 
 mkdir -p "$WORK/ok" "$WORK/remote/comm" "$WORK/home/.spindle"
 
-# $WORK is local; $WORK/remote is a remote filesystem.
+# $WORK is local; $WORK/remote is a remote filesystem.  The "/" line gives every other path a
+# (local) mount of its own, so nothing here is "unknown filesystem".
 cat > "$WORK/mounts" <<MOUNTS
 rootfs / rootfs rw 0 0
 local-disk $WORK xfs rw 0 0

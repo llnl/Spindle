@@ -14,6 +14,39 @@ program; if not, write to the Free Software Foundation, Inc., 59 Temple
 Place, Suite 330, Boston, MA 02111-1307 USA
 */
 
+/*
+OVERVIEW
+
+spindle-config-helper prints a spindle.conf for the environment it is run in.  It is meant to be
+run as an MPI program on two or more nodes, as the user, in the shell Spindle will later run in.
+
+Flow (main() at the bottom):
+   1. Read Spindle's own configuration (defaults + system and user spindle.conf), via
+      gatherAllConfigInfo() from the same library the real spindle uses.
+   2. parse_mounts(): read /proc/mounts once, for every filesystem question below.
+   3. Every rank takes part in the ssh ring test; rank 0 checks munge.
+   4. Rank 0 alone prints: generate_default_config() writes commpaths, cachepaths, python-prefix
+      and local-prefix, each with comments explaining what was kept, dropped or doubted.
+
+Principles that explain most of the code:
+   * Judge what SPINDLE will see.  Paths are expanded with Spindle's own parse_location(), and
+     symlinks are resolved before a path is matched to a filesystem (resolve_real_path()).
+     Anything else makes the helper bless or reject a different string than the one Spindle uses.
+   * Nothing is dropped silently.  Every path left out, and every path kept with a doubt, gets a
+     comment naming the path and the reason.  Severity: a NOTE for something the user never asked
+     for (a compiled-in default, a discovered Python path); a WARNING for something the user did
+     ask for; CRITICAL only when no usable configuration can be produced.
+   * Unknown is not the same as bad.  A path under no known mount is kept, with a warning.  Note
+     that the converse is also true and is a known weakness: a filesystem TYPE the helper has
+     never heard of is treated as local (see is_remote_filesystem()).
+   * Test hooks.  SPINDLE_CONFIG_HELPER_MOUNTS and SPINDLE_CONFIG_HELPER_ROOT replace /proc/mounts
+     and "/" so the regression tests (src/config_helper/tests) can describe machines they do not
+     run on.  They are not for users.
+
+The man page (man/spindle-config-helper.1) describes every user-visible behavior, and its
+KNOWN SPINDLE BUGS / KNOWN LIMITATIONS sections list what the helper cannot fix or does not yet do.
+*/
+
 #include "config.h"
 #include "config_mgr.h"
 #include "parseloc.h"
@@ -51,10 +84,14 @@ static bool is_remote_filesystem(const std::string& fstype)
    static const char* remote_types[] = {
       "nfs", "nfs4", "lustre", "gpfs", "panfs",
       "ceph", "glusterfs", "afs", "smbfs", "cifs",
-      "overlay",  // Overlay filesystems are considered non-local
+      "overlay",  // NOTE: contradicted by parse_mounts(), which forces overlay to LOCAL (container
+                  // backing storage) after this function has said "remote", and by the local-prefix
+                  // text, which says overlays are assumed non-local.  Which is intended is undecided.
       nullptr
    };
 
+   // Only these types are remote; EVERYTHING else, including types never heard of (dvs, cvmfs, ...),
+   // is reported as local.  A fail-safe list of known-LOCAL types would be safer; undecided.
    for (int i = 0; remote_types[i]; i++) {
       if (fstype == remote_types[i] ||
           fstype.find(std::string("fuse.") + remote_types[i]) == 0) {
@@ -185,7 +222,9 @@ static std::vector<MountPoint> parse_mounts()
       if (!mp.is_remote) {
          mp.avail_gb = get_available_gb(path);
 
-         // Skip local mounts with < 1GB available
+         // Skip local mounts with < 1GB available: too small to hold Spindle's cache.  A side
+         // effect: a path on such a mount is attributed to the mount that contains it, which may be
+         // remote.  (statvfs() is called on the real path, so tests cannot fake a small mount.)
          if (mp.avail_gb < 1) {
             continue;
          }
@@ -392,15 +431,16 @@ struct PathAnalysis {
    PathAnalysis(const std::string& orig) : original(orig), is_ok(false), mount(nullptr) {}
 };
 
+// Despite the name, this returns the nearest EXISTING ancestor of path (path itself if it exists),
+// not a writable one; the caller tests that directory with access(W_OK).  A missing commpath is
+// judged by this directory because Spindle will create the rest.
 static std::string find_writable_parent(const std::string& path)
 {
-   // Find the first existing parent directory
    std::string test_path = path;
 
    while (!test_path.empty() && test_path != "/") {
       if (access(test_path.c_str(), F_OK) == 0) {
-         // Path exists, check if writable
-         return test_path;
+         return test_path;     // exists; the caller checks whether it is writable
       }
 
       // Move to parent
@@ -417,6 +457,17 @@ static std::string find_writable_parent(const std::string& path)
    return "/";
 }
 
+// Examine one path from a configuration list and say what is wrong with it, if anything.
+//
+// The result carries its problems as warning STRINGS, and output_path_option() decides what to do
+// by comparing those strings literally (e.g. warning == "Path exists but is not writable").  So
+// the wording here is a contract: change a message and the matching test in output_path_option()
+// must change with it, or the problem silently stops being treated as critical.
+//
+// check_for_python selects python-prefix rules (the path is only read, so no writability or
+// filesystem checks; it must exist, and an installation prefix must contain bin/python*).
+// Otherwise the commpath/cachepath rules apply.  is_ok means "no warnings at all"; a path can
+// be usable with warnings (e.g. it does not exist yet but its parent is writable).
 static PathAnalysis analyze_path(const std::string& path, const std::vector<MountPoint>& mounts,
                                    bool check_for_python = false)
 {
@@ -1300,7 +1351,16 @@ static void generate_default_config(const ConfigMap& confmap,
    // Header
    print_config_header(header_warnings);
 
-   // Generate the 4 path-based variables with analysis
+   // Print one path setting.  For each entry of the configured list (plus, for python-prefix,
+   // whatever discovery found) the stages are:
+   //   1. analyze_path() each entry;
+   //   2. sort entries into good and bad, by the warnings that count as critical;
+   //   3. comment on every bad entry (NOTE for defaults and discovered paths, WARNING for the
+   //      rest) and on every good entry that is kept with a doubt;
+   //   4. fall back to the recommended TMPDIR-based path if nothing good is left (commpaths and
+   //      cachepaths only);
+   //   5. print the good entries, preceded by one comment describing the first one's filesystem.
+   // The value written is always only the good entries; the comments carry everything dropped.
    auto output_path_option = [&](SpindleConfigID config_id, const char* name,
                                   bool check_python = false) {
       // Check if this option is set (either default or user-specified)
@@ -1548,6 +1608,10 @@ static void generate_default_config(const ConfigMap& confmap,
       // Describe the filesystem of the first path we kept.  This used to be suppressed whenever
       // any path had been dropped, which left the user with neither the description nor a
       // reason; now that dropped paths are explained there is no need to hide it.
+      //
+      // Known limitation: ONLY the first entry is described, though a list can span several
+      // filesystems, and the comment reads as if it covered the whole setting.  Nothing records why
+      // [0] was chosen (it dates from the first version).  Planned: one line per distinct filesystem.
       if (!good_paths.empty()) {
          PathAnalysis first = analyze_path(good_paths[0], mounts, check_python);
          if (first.mount && !first.mount->is_remote) {
@@ -1782,7 +1846,8 @@ static void print_usage(const char *progname)
              << "  4) Check the output, then redirect/copypaste to\n"
              << "     ~/.spindle/spindle.conf\n\n"
              << "See the output for explanations of how spindle-config-helper chooses\n"
-             << "  paths and validates the environment.\n\n"
+             << "  paths and validates the environment.  The spindle-config-helper(1) man\n"
+             << "  page describes every case in detail, including known Spindle bugs.\n\n"
              << "OPTIONS:\n"
              << "  -h, --help              Display this help message and exit\n"
              << "  -V, --version           Display version information and exit\n"
@@ -1909,7 +1974,8 @@ int main(int argc, char *argv[])
    free(dummy_app);
    free(dummy_sep);
 
-   // Parse and analyze mount points (all ranks need this for SSH test)
+   // Read the mount table.  Only rank 0 uses it (generate_default_config() runs there alone); the
+   // other ranks parse it too, which is harmless but unnecessary.  The ssh test does not use it.
    std::vector<MountPoint> mounts = parse_mounts();
 
    // Collect header warnings

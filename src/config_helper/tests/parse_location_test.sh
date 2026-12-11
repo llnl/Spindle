@@ -10,13 +10,19 @@
 #     $NUMBER    is Spindle's session id, never an environment variable; always valid
 #     ~  ${..}   NOT expanded: "~/x" is a relative path whose first component is a directory named "~"
 #     spaces     kept by the parser, so the whole path is analyzed.  (Whether Spindle can then USE a
-#                commpath containing a space is a separate question: it cannot; see CLAUDE.md.)
+#                commpath containing a space is a separate question: it cannot, because of a bug in
+#                Spindle; see "KNOWN SPINDLE BUGS" in the man page, and the last checks below.)
 #     quotes     not special ("" is a literal two-character relative path)
 #     relative   rejected by Spindle unless its first component already exists in the current
 #                directory; the helper cannot know that directory, so it asks for an absolute path
 #
 # Each check below takes one of those rules and asks what the helper does with it.  A mount table
 # is substituted (SPINDLE_CONFIG_HELPER_MOUNTS) so the test does not depend on the machine.
+#
+# How it works: run() writes the spindle.conf line "commpaths = $COMM" into a fake HOME and runs
+# the helper; kept() asks whether a path made it into the commpaths value; left() asks whether
+# a "# WARNING: Left out <path>: <reason>" comment was written.  The fake machine has one local
+# filesystem, $WORK/local, which is also TMPDIR.
 #
 # Usage: HELPER=/path/to/spindle-config-helper parse_location_test.sh
 #   SPINDLE_TEST_LAUNCHER   optional prefix command (e.g. "srun -n1")
@@ -109,7 +115,8 @@ kept "$COMM" "$WORK/o9"; [ $? -ne 0 ]; check '${VAR} is not accepted (Spindle do
 # transport writes the fifo names, which contain the commpath, into a space-separated string and
 # reads them back with sscanf("%ms %ms ..."), splitting the name at the space.  cachepaths is not
 # affected.  The path is correct, so it is kept, but it must be flagged and the cause named.
-# (Verified against real Spindle, Dec 2026; see CLAUDE.md.)  Remove these checks when Spindle is fixed.
+# (Verified against a real serial Spindle run, Dec 2026; see "KNOWN SPINDLE BUGS" in the man page.)
+# Remove these checks, and the warning in spindle-config-helper.cc, when Spindle is fixed.
 COMM="$WORK/local/with space"
 run "$WORK/o10"
 kept "$COMM" "$WORK/o10"; check "a commpath with a space is kept" $?

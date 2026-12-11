@@ -7,6 +7,12 @@
 # because every entry was required to contain bin/python* and the failing one was dropped
 # silently.  Module directories must be kept, and the notes must agree with the result.
 #
+# Unlike the other tests this one does not fake the machine: it runs the real python3 found on
+# PATH, with PYTHONPATH / PYTHONHOME set to scratch directories, and reads the helper's
+# python-prefix output.  Discovery is therefore real, and the checks only assert about the scratch
+# directories this test created, never about what the system python happens to contain.
+# Sections: 1-2 module directories; 3 nonexistent entry; 4 bogus PYTHONHOME; 5-6 files on sys.path.
+#
 # Usage: HELPER=/path/to/spindle-config-helper python_prefix_test.sh
 #   SPINDLE_TEST_LAUNCHER   optional prefix command (e.g. "srun -n1") if the MPI build
 #                           cannot be started as a singleton.
