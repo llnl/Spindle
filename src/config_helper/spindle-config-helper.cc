@@ -1262,6 +1262,7 @@ static void generate_default_config(const ConfigMap& confmap,
                if (warning.find("parent directory is not writable") != std::string::npos ||
                    warning.find("REMOTE filesystem") != std::string::npos) {
                   has_critical_issues = true;
+                  reason = warning;
                   break;
                }
             }
@@ -1281,10 +1282,34 @@ static void generate_default_config(const ConfigMap& confmap,
             if (discovered_in_list.count(p))
                comments.push_back("NOTE: Added " + p + " from Python discovery");
          }
-         for (size_t i = 0; i < bad_paths.size(); i++) {
-            if (discovered_in_list.count(bad_paths[i]))
-               comments.push_back("NOTE: Skipped " + bad_paths[i] + " from Python discovery: " + bad_reasons[i]);
-         }
+      }
+
+      // Say what was left out, and why.  Nothing may simply vanish: before this was reported,
+      // a remote commpaths entry or a nonexistent python-prefix entry disappeared with no
+      // explanation.  How loudly we say it depends on who asked for the path:
+      //   * found by Python discovery: a NOTE (the user never asked for it);
+      //   * one of Spindle's compiled-in default entries: a NOTE (the user never asked for it
+      //     either; e.g. the default python-prefix /usr/lib/python does not exist on most
+      //     systems, and warning about that on every run would be noise);
+      //   * anything else, i.e. spindle.conf or the command line: a WARNING, because something
+      //     that was requested is missing from the output.
+      // (The same defaults-versus-user distinction is made for local-prefix, below.)
+      std::set<std::string> default_entries;
+      {
+         auto opt = getOptionsByID().find(config_id);
+         if (opt != getOptionsByID().end() && opt->second.default_value)
+            default_entries = split_path_list(opt->second.default_value);
+      }
+      for (size_t i = 0; i < bad_paths.size(); i++) {
+         // Compare without a trailing '/', as split_path_list does for the defaults.
+         std::string stripped = bad_paths[i];
+         while (stripped.size() > 1 && stripped.back() == '/') stripped.pop_back();
+         if (discovered_in_list.count(bad_paths[i]))
+            comments.push_back("NOTE: Skipped " + bad_paths[i] + " from Python discovery: " + bad_reasons[i]);
+         else if (default_entries.count(stripped))
+            comments.push_back("NOTE: Not including default entry " + bad_paths[i] + ": " + bad_reasons[i]);
+         else
+            comments.push_back("WARNING: Left out " + bad_paths[i] + ": " + bad_reasons[i]);
       }
 
       // If no good paths, add fallback
@@ -1295,7 +1320,7 @@ static void generate_default_config(const ConfigMap& confmap,
          }
       }
 
-      // Silently drop bad paths - no need to warn about them
+      // Bad paths are dropped from the value, but each one was reported above.
 
       // Use only good paths in output
       if (!good_paths.empty()) {
@@ -1313,9 +1338,10 @@ static void generate_default_config(const ConfigMap& confmap,
          }
       }
 
-      // Add comment for usable paths if no issues
-      bool has_issues = !bad_paths.empty();
-      if (!has_issues && !good_paths.empty()) {
+      // Describe the filesystem of the first path we kept.  This used to be suppressed whenever
+      // any path had been dropped, which left the user with neither the description nor a
+      // reason; now that dropped paths are explained there is no need to hide it.
+      if (!good_paths.empty()) {
          PathAnalysis first = analyze_path(good_paths[0], mounts, check_python);
          if (first.mount && !first.mount->is_remote) {
             comments.push_back(std::string(name) + ": Local " + first.mount->fstype +
