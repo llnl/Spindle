@@ -151,10 +151,10 @@ static std::vector<MountPoint> parse_mounts()
             continue;
          }
 
-         // Check if writable
-         if (access(path.c_str(), W_OK) != 0) {
-            continue;
-         }
+         // Writability is deliberately NOT checked here.  The mount point itself is often
+         // unwritable (/ is root-owned, /scratch is root-owned) while directories beneath it are
+         // fine; dropping the mount made those directories look like they were on no known
+         // filesystem.  analyze_path() and validate_tmpdir_path() check the target path itself.
       }
 
       mounts.push_back(mp);
@@ -253,10 +253,21 @@ static const MountPoint* find_mount_for_path(const std::string& resolved_path,
       return nullptr;
    }
 
-   // Find longest matching mount point
+   // Find longest matching mount point.  (parse_mounts() sorts longest-first.)
+   //
+   // The "/" mount needs care.  The test below is "is the path under mp.path + '/'", and for
+   // mp.path == "/" that prefix is "//", which no path starts with, so the root filesystem used
+   // to match nothing at all.  Any path without a mount of its own (e.g. /scratch/me on a node
+   // whose root filesystem is local) then had no filesystem, which made determine_best_path()
+   // fail ("No suitable local filesystem found") and made analyze_path() report an unknown
+   // filesystem for a perfectly ordinary directory.  Building the prefix without doubling the
+   // slash fixes that: "/" is the shortest mount, so it is only reached after every more
+   // specific mount has failed to match, which is exactly the fallback we want.
    for (const auto& mp : mounts) {
-      if (resolved_path == mp.path ||
-          (resolved_path.find(mp.path + "/") == 0)) {
+      std::string prefix = mp.path;
+      if (prefix.empty() || prefix.back() != '/')
+         prefix += '/';
+      if (resolved_path == mp.path || resolved_path.compare(0, prefix.size(), prefix) == 0) {
          return &mp;
       }
    }
@@ -376,6 +387,14 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       if (!has_python && !has_python3) {
          analysis.warnings.push_back("No bin/python or bin/python3 found (not a Python installation?)");
       }
+   }
+
+   // An existing commpath/cachepath that we cannot write to is unusable: Spindle has to create
+   // sockets and cache files there.  (A missing path is judged by its parent, above.)  Python
+   // prefixes are only read, so this does not apply to them.
+   if (!check_for_python && path_exists && access(analysis.resolved.c_str(), W_OK) != 0) {
+      analysis.warnings.push_back("Path exists but is not writable");
+      return analysis;
    }
 
    // Find mount point (only for cache/comm paths, not python prefix)
@@ -1243,8 +1262,26 @@ static void generate_default_config(const ConfigMap& confmap,
          // PythonDiscoveryResult::module_paths.  Only the bin/python* test is waived for them.
          bool is_module_dir = check_python && python_discovery.module_paths.count(path_list[i]);
 
+         // A path that cannot even be expanded is unusable whatever it is for.  We are told to be
+         // run in the environment Spindle will run in, so a variable that is unset (or empty)
+         // here is unset there too, and Spindle would fail on it; leave it out and say so.
+         // Before this was checked, these warnings were not "critical", so e.g.
+         // commpaths = "" or cachepaths = $UNSET went into the output unchanged and unremarked.
+         for (const auto& warning : analyses[i].warnings) {
+            if (warning == "Variable is not set" ||
+                warning == "Variable expands to empty string" ||
+                warning == "Cannot expand path" ||
+                warning == "Path is empty") {
+               has_critical_issues = true;
+               reason = warning;
+               break;
+            }
+         }
+
          // For python-prefix (Spindle parameter), check for Python installation issues
-         if (check_python) {
+         if (has_critical_issues) {
+            // already decided above
+         } else if (check_python) {
             for (const auto& warning : analyses[i].warnings) {
                if (is_module_dir && warning.find("No bin/python") != std::string::npos)
                   continue;
@@ -1260,6 +1297,7 @@ static void generate_default_config(const ConfigMap& confmap,
             // For commpaths/cachepaths/localprefix
             for (const auto& warning : analyses[i].warnings) {
                if (warning.find("parent directory is not writable") != std::string::npos ||
+                   warning == "Path exists but is not writable" ||
                    warning.find("REMOTE filesystem") != std::string::npos) {
                   has_critical_issues = true;
                   reason = warning;
@@ -1321,6 +1359,21 @@ static void generate_default_config(const ConfigMap& confmap,
       }
 
       // Bad paths are dropped from the value, but each one was reported above.
+
+      // A path we kept but could not classify: it exists and is writable, but it is under no
+      // mount we know about, so we cannot tell whether it is node-local.  Keep it (we have no
+      // evidence against it) but do not let it pass unremarked.
+      if (!check_python) {
+         for (size_t i = 0; i < path_list.size(); i++) {
+            if (std::find(good_paths.begin(), good_paths.end(), path_list[i]) == good_paths.end())
+               continue;
+            for (const auto& warning : analyses[i].warnings) {
+               if (warning == "Cannot determine filesystem type")
+                  comments.push_back("WARNING: Kept " + path_list[i] + ", but its filesystem type is unknown, "
+                                     "so it may not be node-local");
+            }
+         }
+      }
 
       // Use only good paths in output
       if (!good_paths.empty()) {
