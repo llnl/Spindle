@@ -710,6 +710,23 @@ static std::string determine_best_path(const std::vector<MountPoint>& mounts,
    return "";
 }
 
+// Quote a string as ONE word for /bin/sh, for commands built as strings and run with popen().
+// Wrapped in single quotes, with each embedded ' written as '\'' (close, escaped quote, reopen).
+// Used for the python interpreter path (a PYTHONHOME or PATH directory containing a space used
+// to split the command in two) and for the ssh host name.
+static std::string shell_quote(const std::string& s)
+{
+   std::string out = "'";
+   for (char c : s) {
+      if (c == '\'')
+         out += "'\\''";
+      else
+         out += c;
+   }
+   out += "'";
+   return out;
+}
+
 // Helper: Try to run a python binary and get its sys.prefix and sys.path
 // Returns true if successful, populating paths.
 //
@@ -725,7 +742,9 @@ static bool query_python_paths(const std::string& python_cmd, std::set<std::stri
                                std::string* prefix_out = nullptr,
                                std::vector<std::string>* skipped_out = nullptr)
 {
-   std::string cmd = python_cmd + " -c \"import sys; print(sys.prefix); print('\\n'.join(sys.path))\" 2>/dev/null";
+   // python_cmd is quoted: it comes from PYTHONHOME or PATH, and a space in it would otherwise
+   // split the command ("$W/py home/bin/python3" ran "$W/py" with an argument).
+   std::string cmd = shell_quote(python_cmd) + " -c \"import sys; print(sys.prefix); print('\\n'.join(sys.path))\" 2>/dev/null";
    FILE* fp = popen(cmd.c_str(), "r");
    if (!fp) {
       return false;
@@ -1212,14 +1231,7 @@ static bool test_ssh_connectivity(const std::string& hostname, std::string& erro
    // single-quoted (an embedded ' is written '\'' ) and follows "--" so that a name beginning
    // with '-' cannot be taken for an ssh option.  Real hostnames never need this; it only
    // means a corrupt or hostile name cannot run a command.
-   std::string quoted = "'";
-   for (char c : hostname) {
-      if (c == '\'')
-         quoted += "'\\''";
-      else
-         quoted += c;
-   }
-   quoted += "'";
+   std::string quoted = shell_quote(hostname);
    //
    // StrictHostKeyChecking=no keeps an unknown host from failing the test just because nobody has
    // accepted its key yet (BatchMode cannot ask).  Left alone, that option also ADDS the key to

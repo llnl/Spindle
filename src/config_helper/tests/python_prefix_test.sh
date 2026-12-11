@@ -11,7 +11,8 @@
 # PATH, with PYTHONPATH / PYTHONHOME set to scratch directories, and reads the helper's
 # python-prefix output.  Discovery is therefore real, and the checks only assert about the scratch
 # directories this test created, never about what the system python happens to contain.
-# Sections: 1-2 module directories; 3 nonexistent entry; 4 bogus PYTHONHOME; 5-6 files on sys.path.
+# Sections: 1-2 module directories; 3 nonexistent entry; 4 bogus PYTHONHOME; 5-6 files on sys.path;
+# 7 a PYTHONHOME whose path contains a space.
 #
 # Usage: HELPER=/path/to/spindle-config-helper python_prefix_test.sh
 #   SPINDLE_TEST_LAUNCHER   optional prefix command (e.g. "srun -n1") if the MPI build
@@ -80,5 +81,22 @@ grep -q "^# NOTE: Added $ZIP" "$WORK/out5"; [ $? -ne 0 ]; check "a file on PYTHO
 # ---- 6. the same file in PYTHONPATH twice is only reported once --------------------------
 run_helper "$WORK/out6" PYTHONPATH="$ZIP:$ZIP"
 [ "$(grep -c "Skipped $ZIP" "$WORK/out6")" -le 1 ]; check "a skipped file is reported once" $?
+
+# ---- 7. a PYTHONHOME containing a space ------------------------------------------------------
+# The interpreter path was pasted unquoted into a shell command, so "$WORK/py home/bin/python3"
+# ran "$WORK/py" with an argument and the helper reported that running Python there had failed.
+# A stand-in interpreter is used (a script that prints a prefix and one path-list entry) so the
+# test does not depend on whatever Python is installed.
+mkdir -p "$WORK/py home/bin" "$WORK/py home/lib"
+SP=$(cd "$WORK/py home" && pwd -P)
+printf '#!/bin/sh\necho "%s"\necho "%s/lib"\n' "$SP" "$SP" > "$SP/bin/python3"
+chmod +x "$SP/bin/python3"
+env -u PYTHONPATH PYTHONHOME="$SP" $SPINDLE_TEST_LAUNCHER "$HELPER" > "$WORK/out7" 2>&1
+grep -q "^# NOTE: Found PYTHONHOME Python at $SP/bin/python3" "$WORK/out7"
+check "a PYTHONHOME containing a space is run, not reported as failed" $?
+grep -q "^# WARNING: PYTHONHOME is set to .* but running" "$WORK/out7"; [ $? -ne 0 ]
+check "...and no 'running ... failed' warning is given for it" $?
+in_list "$SP" "$(prefix_value "$WORK/out7")"; check "...and its prefix is in python-prefix" $?
+
 
 exit $fail

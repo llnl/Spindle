@@ -584,6 +584,13 @@ are
 the list from the earlier
 .I file
 (the compiled-in default, then the system file, then the user file).
+In
+.B python\-prefix
+the user file's entries come
+.I first
+and the system file's after them; the generated
+.B local\-prefix
+is sorted, so order does not apply.
 .BR commpaths
 and
 .BR cachepaths
@@ -758,14 +765,6 @@ Relative or
 entries added to
 .B local\-prefix
 are written without a warning.
-.IP \(bu 2
-A
-.B PYTHONHOME
-that contains a space is not used: the helper reports that running the Python
-there failed (it builds a shell command without quoting).
-The Python found through
-.B PATH
-is still examined.
 .SH TESTING
 Two environment variables exist only for the test suite.
 They are not supported for any other use.
