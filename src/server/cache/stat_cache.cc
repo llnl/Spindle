@@ -24,6 +24,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 static std::map<std::string, char*> stat_table;
 static std::map<std::string, char*> lstat_table;
 static std::map<std::string, char*> ldso_table;
+static std::map<std::string, char*> dirlist_table;
 
 int init_stat_cache()
 {
@@ -34,6 +35,8 @@ void add_stat_cache(char *pathname, char *data, metadata_t stattype)
 {
    if (stattype == metadata_loader)
       debug_printf3("Adding ldso cache entry %s = %s\n", pathname, data ? data : "NULL");
+   else if (stattype == metadata_dirlist)
+      debug_printf3("Adding dirlist cache entry %s = %s\n", pathname, data ? data : "NULL");
    else
       debug_printf3("Adding %sstat cache entry %s = %s\n",
                     (stattype == metadata_lstat) ? "l" : "",
@@ -46,6 +49,7 @@ void add_stat_cache(char *pathname, char *data, metadata_t stattype)
       case metadata_stat: table = &stat_table; break;
       case metadata_lstat: table = &lstat_table; break;         
       case metadata_loader: table = &ldso_table; break;         
+      case metadata_dirlist: table = &dirlist_table; break;
    }
 
    table->insert(std::make_pair(pathname_key, data));
@@ -61,6 +65,7 @@ int lookup_stat_cache(char *pathname, char **data, metadata_t stattype)
       case metadata_stat: table = &stat_table; break;
       case metadata_lstat: table = &lstat_table; break;
       case metadata_loader: table = &ldso_table; break;
+      case metadata_dirlist: table = &dirlist_table; break;
    }
 
    std::map<std::string, char*>::iterator i = table->find(pathname_key);

@@ -80,6 +80,7 @@ int get_relocated_file(int fd, const char *name, int dso, char** newname, int *e
 int get_stat_result(int fd, const char *path, int is_lstat, int *exists, struct stat *buf);
 int get_readlink_result(int fd, const char *path, char *readlink_path, ssize_t *readlink_result, int *readlink_errcode);
 int get_existance_test(int fd, const char *path, int *exists);
+int get_dirlist_result(int fd, const char *path, char **localpath);
 int fetch_from_cache(const char *name, char **newname);
 
 /**

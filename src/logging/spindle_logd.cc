@@ -268,7 +268,8 @@ public:
       if (strstr(filename, ".so") == NULL &&
           strstr(filename, "retzero") == NULL &&
           strstr(filename, "stat-bin") == NULL &&
-          strstr(filename, ".py") == NULL)
+          strstr(filename, ".py") == NULL &&
+          strstr(filename, "-spindlens-dirlist-") == NULL)
          return true;
       bool is_from_temp = (strstr(filename, cachepath) != NULL) && (strncmp(filename, "/__not_exist", 12) != 0);
       bool is_local_test = strstr(filename, "liblocal") != NULL;

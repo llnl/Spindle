@@ -45,8 +45,10 @@ ElfX_Addr client_call_binding(const char *symname, ElfX_Addr symvalue)
    if (*binding->libc_func == NULL)
       *binding->libc_func = (void *) symvalue;
 
-   if (binding->spindle_func)
+   if (binding->spindle_func) {
+      debug_printf3("Matched symbinding for %s\n", symname);
       return (ElfX_Addr) binding->spindle_func;
+   }
    else
       return symvalue;
 }

@@ -38,6 +38,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include <sys/types.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <sys/syscall.h>
 
 #include "spindle.h"
 #include "ccwarns.h"
@@ -1125,6 +1126,762 @@ int run_alias_tests()
    return result;
 }
 
+/**
+ * Tests of the opendir/readdir family on directories under dirlist_root,
+ * which the test run passes to spindle with --python-prefix.  Listings are
+ * compared against a raw getdents64 of the real directory.
+ **/
+#define DIRLIST_ROOT dirlist_root
+#define DIRLIST_OPT_RELOCDIR ((unsigned long) 1 << 36)
+
+typedef struct {
+   char *name;
+   unsigned long ino;
+   unsigned char type;
+   int seen;
+} dirlist_ent_t;
+
+typedef struct {
+   dirlist_ent_t *ents;
+   int count;
+} dirlist_set_t;
+
+static int dirlist_reloc_enabled;
+/* Absolute path, since spindle only redirects opendir of absolute paths */
+static char dirlist_root[4096];
+
+struct linux_dirent64_t {
+   uint64_t d_ino;
+   int64_t d_off;
+   unsigned short d_reclen;
+   unsigned char d_type;
+   char d_name[];
+};
+
+static void free_dirlist_set(dirlist_set_t *set)
+{
+   int i;
+   for (i = 0; i < set->count; i++)
+      free(set->ents[i].name);
+   free(set->ents);
+   set->ents = NULL;
+   set->count = 0;
+}
+
+static void add_dirlist_ent(dirlist_set_t *set, const char *name, unsigned long ino, unsigned char type)
+{
+   set->ents = (dirlist_ent_t *) realloc(set->ents, sizeof(dirlist_ent_t) * (set->count + 1));
+   set->ents[set->count].name = strdup(name);
+   set->ents[set->count].ino = ino;
+   set->ents[set->count].type = type;
+   set->ents[set->count].seen = 0;
+   set->count++;
+}
+
+/* Read a directory with getdents64, which spindle doesn't intercept */
+static int read_real_dir(const char *path, dirlist_set_t *set)
+{
+   char buf[32768];
+   long nread, pos;
+   int fd, error;
+   struct linux_dirent64_t *d;
+
+   set->ents = NULL;
+   set->count = 0;
+   fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+   if (fd == -1) {
+      error = errno;
+      err_printf("Could not open %s for reference listing: %s\n", path, strerror(error));
+      return -1;
+   }
+   for (;;) {
+      nread = syscall(SYS_getdents64, fd, buf, sizeof(buf));
+      if (nread == -1) {
+         error = errno;
+         err_printf("getdents64 of %s failed: %s\n", path, strerror(error));
+         close(fd);
+         return -1;
+      }
+      if (nread == 0)
+         break;
+      for (pos = 0; pos < nread; pos += d->d_reclen) {
+         d = (struct linux_dirent64_t *) (buf + pos);
+         add_dirlist_ent(set, d->d_name, (unsigned long) d->d_ino, d->d_type);
+      }
+   }
+   close(fd);
+   return 0;
+}
+
+/* Find name in set, and mark it as seen.  Returns -1 on missing or duplicate */
+static int mark_dirlist_ent(dirlist_set_t *set, const char *dir, const char *name, unsigned long ino,
+                            unsigned char type, const char *how)
+{
+   int i;
+   for (i = 0; i < set->count; i++) {
+      if (strcmp(set->ents[i].name, name) != 0)
+         continue;
+      if (set->ents[i].seen) {
+         err_printf("%s of %s returned %s twice\n", how, dir, name);
+         return -1;
+      }
+      set->ents[i].seen = 1;
+      if (set->ents[i].ino != ino) {
+         err_printf("%s of %s returned inode %lu for %s, expected %lu\n", how, dir, ino, name, set->ents[i].ino);
+         return -1;
+      }
+      if (set->ents[i].type != type && set->ents[i].type != DT_UNKNOWN && type != DT_UNKNOWN) {
+         err_printf("%s of %s returned d_type %d for %s, expected %d\n", how, dir, (int) type, name,
+                    (int) set->ents[i].type);
+         return -1;
+      }
+      return 0;
+   }
+   err_printf("%s of %s returned unexpected entry '%s'\n", how, dir, name);
+   return -1;
+}
+
+static int check_all_seen(dirlist_set_t *set, const char *dir, const char *how)
+{
+   int i, result = 0;
+   for (i = 0; i < set->count; i++) {
+      if (!set->ents[i].seen) {
+         err_printf("%s of %s did not return entry '%s'\n", how, dir, set->ents[i].name);
+         result = -1;
+      }
+      set->ents[i].seen = 0;
+   }
+   return result;
+}
+
+/* Tells spindle_logd to expect a listing of dir to be read out of the
+   spindle cache, where it's stored as N-spindlens-dirlist-<basename> */
+static void log_dirlist_load(const char *dir)
+{
+   const char *last_slash;
+   if (!dirlist_reloc_enabled)
+      return;
+   last_slash = strrchr(dir, '/');
+   test_printf("dlstart -spindlens-dirlist-%s\n", last_slash ? last_slash + 1 : dir);
+}
+
+typedef enum {
+   rd_readdir,
+   rd_readdir64,
+   rd_readdir_r,
+   rd_readdir64_r
+} readdir_style_t;
+
+static const char *readdir_style_names[] = { "readdir", "readdir64", "readdir_r", "readdir64_r" };
+
+/* Read the rest of a stream with the given readdir style, checking it against set */
+GCC_DISABLE_WARNING("-Wdeprecated-declarations")
+static int read_and_check(DIR *d, const char *dir, dirlist_set_t *set, readdir_style_t style, int *count_out)
+{
+   const char *how = readdir_style_names[style];
+   struct dirent *ent, entbuf, *entres;
+   struct dirent64 *ent64, ent64buf, *ent64res;
+   int result = 0, count = 0, rc;
+
+   for (;;) {
+      errno = 4242;
+      if (style == rd_readdir) {
+         ent = readdir(d);
+         if (!ent)
+            break;
+         rc = mark_dirlist_ent(set, dir, ent->d_name, (unsigned long) ent->d_ino, ent->d_type, how);
+      }
+      else if (style == rd_readdir64) {
+         ent64 = readdir64(d);
+         if (!ent64)
+            break;
+         rc = mark_dirlist_ent(set, dir, ent64->d_name, (unsigned long) ent64->d_ino, ent64->d_type, how);
+      }
+      else if (style == rd_readdir_r) {
+         rc = readdir_r(d, &entbuf, &entres);
+         if (rc != 0) {
+            err_printf("readdir_r of %s returned %d\n", dir, rc);
+            return -1;
+         }
+         if (!entres)
+            break;
+         if (entres != &entbuf) {
+            err_printf("readdir_r of %s did not return the caller's buffer\n", dir);
+            result = -1;
+         }
+         rc = mark_dirlist_ent(set, dir, entres->d_name, (unsigned long) entres->d_ino, entres->d_type, how);
+      }
+      else {
+         rc = readdir64_r(d, &ent64buf, &ent64res);
+         if (rc != 0) {
+            err_printf("readdir64_r of %s returned %d\n", dir, rc);
+            return -1;
+         }
+         if (!ent64res)
+            break;
+         rc = mark_dirlist_ent(set, dir, ent64res->d_name, (unsigned long) ent64res->d_ino, ent64res->d_type, how);
+      }
+      if (rc == -1)
+         result = -1;
+      count++;
+   }
+   if ((style == rd_readdir || style == rd_readdir64) && errno != 4242) {
+      err_printf("%s of %s changed errno to %d at end of directory\n", how, dir, errno);
+      result = -1;
+   }
+   if (count_out)
+      *count_out = count;
+   return result;
+}
+GCC_ENABLE_WARNING
+
+static int dirlist_path(char *buffer, size_t size, const char *subdir)
+{
+   snprintf(buffer, size, "%s/%s", DIRLIST_ROOT, subdir);
+   return 0;
+}
+
+/* Full listing of subdir with each readdir style */
+static int run_dirlist_read_test(const char *subdir)
+{
+   char path[4096];
+   dirlist_set_t set;
+   DIR *d;
+   int style, result = 0;
+
+   dirlist_path(path, sizeof(path), subdir);
+   if (read_real_dir(path, &set) == -1)
+      return -1;
+
+   for (style = rd_readdir; style <= rd_readdir64_r; style++) {
+      log_dirlist_load(path);
+      d = opendir(path);
+      if (!d) {
+         err_printf("opendir(%s) failed: %s\n", path, strerror(errno));
+         result = -1;
+         continue;
+      }
+      if (read_and_check(d, path, &set, (readdir_style_t) style, NULL) == -1)
+         result = -1;
+      if (check_all_seen(&set, path, readdir_style_names[style]) == -1)
+         result = -1;
+      if (closedir(d) != 0) {
+         err_printf("closedir(%s) failed: %s\n", path, strerror(errno));
+         result = -1;
+      }
+   }
+   free_dirlist_set(&set);
+   return result;
+}
+
+static int run_dirlist_error_test(const char *path, int expected)
+{
+   DIR *d;
+   int error;
+
+   errno = 0;
+   d = opendir(path);
+   error = errno;
+   if (d) {
+      err_printf("opendir(%s) succeeded, expected error %d (%s)\n", path, expected, strerror(expected));
+      closedir(d);
+      return -1;
+   }
+   if (error != expected) {
+      err_printf("opendir(%s) failed with %d (%s), expected %d (%s)\n", path, error, strerror(error),
+                 expected, strerror(expected));
+      return -1;
+   }
+   return 0;
+}
+
+static int run_dirlist_errors()
+{
+   char path[4096], longpath[8192];
+   int result = 0;
+
+   dirlist_path(path, sizeof(path), "noexist");
+   result |= run_dirlist_error_test(path, ENOENT);
+   dirlist_path(path, sizeof(path), "basic/dangling");
+   result |= run_dirlist_error_test(path, ENOENT);
+   dirlist_path(path, sizeof(path), "dangling_dir");
+   result |= run_dirlist_error_test(path, ENOENT);
+   dirlist_path(path, sizeof(path), "noexist/sub");
+   result |= run_dirlist_error_test(path, ENOENT);
+   dirlist_path(path, sizeof(path), "basic/file1.py");
+   result |= run_dirlist_error_test(path, ENOTDIR);
+   dirlist_path(path, sizeof(path), "basic/file1.py/sub");
+   result |= run_dirlist_error_test(path, ENOTDIR);
+   dirlist_path(path, sizeof(path), "basic/link_to_file");
+   result |= run_dirlist_error_test(path, ENOTDIR);
+   dirlist_path(path, sizeof(path), "basic/loop_a");
+   result |= run_dirlist_error_test(path, ELOOP);
+   result |= run_dirlist_error_test("", ENOENT);
+
+   memset(longpath, 0, sizeof(longpath));
+   snprintf(longpath, sizeof(longpath), "%s/", DIRLIST_ROOT);
+   memset(longpath + strlen(longpath), 'a', 300);
+   result |= run_dirlist_error_test(longpath, ENAMETOOLONG);
+
+   if (geteuid() != 0) {
+      dirlist_path(path, sizeof(path), "noread");
+      result |= run_dirlist_error_test(path, EACCES);
+      dirlist_path(path, sizeof(path), "nosearch");
+      result |= run_dirlist_error_test(path, EACCES);
+      dirlist_path(path, sizeof(path), "nosearch/sub");
+      result |= run_dirlist_error_test(path, EACCES);
+   }
+   return result;
+}
+
+/* rewinddir partway through, telldir/seekdir round trips */
+static int run_dirlist_seek_tests()
+{
+   char path[4096];
+   dirlist_set_t set;
+   DIR *d;
+   struct dirent *ent;
+   long positions[16];
+   char names[16][256];
+   int i, n, result = 0;
+
+   dirlist_path(path, sizeof(path), "big");
+   if (read_real_dir(path, &set) == -1)
+      return -1;
+
+   log_dirlist_load(path);
+   d = opendir(path);
+   if (!d) {
+      err_printf("opendir(%s) failed: %s\n", path, strerror(errno));
+      free_dirlist_set(&set);
+      return -1;
+   }
+
+   /* Read a few entries, then rewind and check the full listing */
+   for (i = 0; i < 10; i++)
+      readdir(d);
+   rewinddir(d);
+   if (read_and_check(d, path, &set, rd_readdir, NULL) == -1 ||
+       check_all_seen(&set, path, "readdir after rewinddir") == -1)
+      result = -1;
+
+   /* Record positions, then seek back to each and check we see the same name */
+   rewinddir(d);
+   for (i = 0; i < 100; i++)
+      readdir(d);
+   for (n = 0; n < 16; n++) {
+      positions[n] = telldir(d);
+      ent = readdir(d);
+      if (!ent) {
+         err_printf("Unexpected end of %s while recording telldir positions\n", path);
+         result = -1;
+         break;
+      }
+      strncpy(names[n], ent->d_name, sizeof(names[n]));
+      names[n][sizeof(names[n])-1] = '\0';
+      for (i = 0; i < 37; i++)
+         readdir(d);
+   }
+   for (i = n - 1; i >= 0; i--) {
+      seekdir(d, positions[i]);
+      ent = readdir(d);
+      if (!ent || strcmp(ent->d_name, names[i]) != 0) {
+         err_printf("seekdir to position %ld of %s returned %s, expected %s\n", positions[i], path,
+                    ent ? ent->d_name : "NULL", names[i]);
+         result = -1;
+      }
+   }
+
+   /* Reading past the end keeps returning NULL */
+   rewinddir(d);
+   while (readdir(d));
+   if (readdir(d) != NULL) {
+      err_printf("readdir of %s returned an entry after end of directory\n", path);
+      result = -1;
+   }
+
+   closedir(d);
+   free_dirlist_set(&set);
+   return result;
+}
+
+static int count_open_fds()
+{
+   char buf[32768];
+   long nread, pos;
+   int fd, count = 0;
+   struct linux_dirent64_t *d;
+
+   fd = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+   if (fd == -1)
+      return -1;
+   while ((nread = syscall(SYS_getdents64, fd, buf, sizeof(buf))) > 0) {
+      for (pos = 0; pos < nread; pos += d->d_reclen) {
+         d = (struct linux_dirent64_t *) (buf + pos);
+         if (d->d_name[0] != '.')
+            count++;
+      }
+   }
+   close(fd);
+   return count;
+}
+
+/* dirfd returns a real fd for the directory */
+static int run_dirlist_dirfd_tests()
+{
+   char path[4096], cwd[4096], realcwd[4096], origcwd[4096];
+   DIR *d;
+   int fd, fd2, child, result = 0, before, after;
+   struct stat dirbuf, realbuf;
+
+   dirlist_path(path, sizeof(path), "realdir");
+   if (stat(path, &realbuf) == -1) {
+      err_printf("Could not stat %s: %s\n", path, strerror(errno));
+      return -1;
+   }
+
+   /* A stream that never calls dirfd shouldn't hold an fd */
+   before = count_open_fds();
+   log_dirlist_load(path);
+   d = opendir(path);
+   if (!d) {
+      err_printf("opendir(%s) failed: %s\n", path, strerror(errno));
+      return -1;
+   }
+   after = count_open_fds();
+   if (dirlist_reloc_enabled && after != before) {
+      err_printf("opendir(%s) under spindle changed the number of open fds from %d to %d\n", path, before, after);
+      result = -1;
+   }
+
+   fd = dirfd(d);
+   if (fd == -1) {
+      err_printf("dirfd on %s failed: %s\n", path, strerror(errno));
+      closedir(d);
+      return -1;
+   }
+   fd2 = dirfd(d);
+   if (fd2 != fd) {
+      err_printf("Second dirfd call on %s returned %d, first returned %d\n", path, fd2, fd);
+      result = -1;
+   }
+
+   if (fstat(fd, &dirbuf) == -1) {
+      err_printf("fstat of dirfd for %s failed: %s\n", path, strerror(errno));
+      result = -1;
+   }
+   else if (!S_ISDIR(dirbuf.st_mode) || dirbuf.st_ino != realbuf.st_ino) {
+      err_printf("fstat of dirfd for %s gave mode %o inode %lu, expected a directory with inode %lu\n",
+                 path, dirbuf.st_mode, (unsigned long) dirbuf.st_ino, (unsigned long) realbuf.st_ino);
+      result = -1;
+   }
+
+   child = openat(fd, "child/file", O_RDONLY);
+   if (child == -1) {
+      err_printf("openat(dirfd(%s), child/file) failed: %s\n", path, strerror(errno));
+      result = -1;
+   }
+   else
+      close(child);
+
+   if (!realpath(path, realcwd)) {
+      err_printf("realpath(%s) failed: %s\n", path, strerror(errno));
+      result = -1;
+   }
+   if (!getcwd(origcwd, sizeof(origcwd))) {
+      err_printf("getcwd failed: %s\n", strerror(errno));
+      result = -1;
+   }
+   else if (fchdir(fd) == -1) {
+      err_printf("fchdir(dirfd(%s)) failed: %s\n", path, strerror(errno));
+      result = -1;
+   }
+   else {
+      if (!getcwd(cwd, sizeof(cwd)) || strcmp(cwd, realcwd) != 0) {
+         err_printf("After fchdir(dirfd(%s)), getcwd returned %s, expected %s\n", path, cwd, realcwd);
+         result = -1;
+      }
+      if (chdir(origcwd) == -1) {
+         err_printf("Could not chdir back to %s: %s\n", origcwd, strerror(errno));
+         result = -1;
+      }
+   }
+
+   if (closedir(d) != 0) {
+      err_printf("closedir(%s) failed: %s\n", path, strerror(errno));
+      result = -1;
+   }
+   if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) {
+      err_printf("dirfd %d of %s is still open after closedir\n", fd, path);
+      result = -1;
+   }
+   return result;
+}
+
+/* opendir through a symlink, two streams with independent cursors, and
+   a spindle stream mixed with a libc stream */
+static int run_dirlist_misc_tests()
+{
+   char path[4096], linkpath[4096];
+   dirlist_set_t set, outside;
+   DIR *d1, *d2, *real;
+   struct dirent *e1, *e2;
+   int result = 0;
+
+   dirlist_path(path, sizeof(path), "realdir");
+   dirlist_path(linkpath, sizeof(linkpath), "link_to_realdir");
+   if (read_real_dir(path, &set) == -1)
+      return -1;
+   log_dirlist_load(linkpath);
+   d1 = opendir(linkpath);
+   if (!d1) {
+      err_printf("opendir(%s) failed: %s\n", linkpath, strerror(errno));
+      result = -1;
+   }
+   else {
+      if (read_and_check(d1, linkpath, &set, rd_readdir, NULL) == -1 ||
+          check_all_seen(&set, linkpath, "readdir") == -1)
+         result = -1;
+      closedir(d1);
+   }
+   free_dirlist_set(&set);
+
+   /* Relative paths aren't redirected, but should still list correctly */
+   dirlist_path(path, sizeof(path), "basic");
+   if (read_real_dir(path, &set) == -1)
+      return -1;
+   d1 = opendir(STR(LPATH) "/dirlist_root/basic");
+   if (!d1) {
+      err_printf("opendir(%s) failed: %s\n", STR(LPATH) "/dirlist_root/basic", strerror(errno));
+      result = -1;
+   }
+   else {
+      if (read_and_check(d1, path, &set, rd_readdir, NULL) == -1 ||
+          check_all_seen(&set, path, "readdir of relative path") == -1)
+         result = -1;
+      closedir(d1);
+   }
+
+   if (read_real_dir(STR(LPATH) "/alias", &outside) == -1) {
+      free_dirlist_set(&set);
+      return -1;
+   }
+   log_dirlist_load(path);
+   d1 = opendir(path);
+   log_dirlist_load(path);
+   d2 = opendir(path);
+   real = opendir(STR(LPATH) "/alias");
+   if (!d1 || !d2 || !real) {
+      err_printf("opendir for independent stream test failed: %s\n", strerror(errno));
+      result = -1;
+   }
+   else {
+      e1 = readdir(d1);
+      e1 = readdir(d1);
+      e2 = readdir(d2);
+      if (!e1 || !e2 || strcmp(e1->d_name, e2->d_name) == 0) {
+         err_printf("Two streams on %s don't have independent positions\n", path);
+         result = -1;
+      }
+      rewinddir(d1);
+      if (read_and_check(real, STR(LPATH) "/alias", &outside, rd_readdir, NULL) == -1 ||
+          check_all_seen(&outside, STR(LPATH) "/alias", "readdir") == -1)
+         result = -1;
+      if (read_and_check(d1, path, &set, rd_readdir, NULL) == -1 ||
+          check_all_seen(&set, path, "readdir") == -1)
+         result = -1;
+   }
+   if (d1) closedir(d1);
+   if (d2) closedir(d2);
+   if (real) closedir(real);
+   free_dirlist_set(&set);
+   free_dirlist_set(&outside);
+   return result;
+}
+
+/* fdopendir and scandir aren't intercepted, check they still work */
+static int run_dirlist_passthrough_tests()
+{
+   char path[4096];
+   dirlist_set_t set;
+   DIR *d;
+   struct dirent **namelist = NULL;
+   int fd, n, i, result = 0;
+
+   dirlist_path(path, sizeof(path), "basic");
+   if (read_real_dir(path, &set) == -1)
+      return -1;
+
+   fd = open(path, O_RDONLY | O_DIRECTORY);
+   d = fd != -1 ? fdopendir(fd) : NULL;
+   if (!d) {
+      err_printf("fdopendir on %s failed: %s\n", path, strerror(errno));
+      result = -1;
+   }
+   else {
+      if (read_and_check(d, path, &set, rd_readdir, NULL) == -1 ||
+          check_all_seen(&set, path, "fdopendir+readdir") == -1)
+         result = -1;
+      rewinddir(d);
+      if (read_and_check(d, path, &set, rd_readdir64, NULL) == -1 ||
+          check_all_seen(&set, path, "fdopendir+rewinddir+readdir64") == -1)
+         result = -1;
+      closedir(d);
+   }
+
+   n = scandir(path, &namelist, NULL, alphasort);
+   if (n != set.count) {
+      err_printf("scandir of %s returned %d entries, expected %d\n", path, n, set.count);
+      result = -1;
+   }
+   for (i = 0; i < n; i++) {
+      if (mark_dirlist_ent(&set, path, namelist[i]->d_name, (unsigned long) namelist[i]->d_ino,
+                           namelist[i]->d_type, "scandir") == -1)
+         result = -1;
+      free(namelist[i]);
+   }
+   free(namelist);
+   if (n >= 0 && check_all_seen(&set, path, "scandir") == -1)
+      result = -1;
+
+   free_dirlist_set(&set);
+   return result;
+}
+
+static dirlist_set_t thread_sets[2];
+static char thread_paths[2][4096];
+
+static void *dirlist_thread(void *arg)
+{
+   long id = (long) arg;
+   int i, j;
+   DIR *d;
+   long result = 0;
+   struct dirent *ent;
+   int count;
+   for (i = 0; i < 50; i++) {
+      j = (int) ((id + i) % 2);
+      d = opendir(thread_paths[j]);
+      if (!d) {
+         err_printf("opendir(%s) failed in thread: %s\n", thread_paths[j], strerror(errno));
+         return (void *) -1;
+      }
+      count = 0;
+      while ((ent = readdir(d)) != NULL)
+         count++;
+      if (count != thread_sets[j].count) {
+         err_printf("Thread read %d entries from %s, expected %d\n", count, thread_paths[j], thread_sets[j].count);
+         result = -1;
+      }
+      closedir(d);
+   }
+   return (void *) result;
+}
+
+static int run_dirlist_thread_tests()
+{
+   pthread_t threads[4];
+   void *ret;
+   long i;
+   int result = 0;
+
+   dirlist_path(thread_paths[0], sizeof(thread_paths[0]), "big");
+   dirlist_path(thread_paths[1], sizeof(thread_paths[1]), "names");
+   if (read_real_dir(thread_paths[0], &thread_sets[0]) == -1 ||
+       read_real_dir(thread_paths[1], &thread_sets[1]) == -1)
+      return -1;
+
+   for (i = 0; i < 4; i++)
+      pthread_create(&threads[i], NULL, dirlist_thread, (void *) i);
+   for (i = 0; i < 4; i++) {
+      pthread_join(threads[i], &ret);
+      if (ret != NULL)
+         result = -1;
+   }
+   free_dirlist_set(&thread_sets[0]);
+   free_dirlist_set(&thread_sets[1]);
+   return result;
+}
+
+/* A forked child keeps reading a stream that the parent opened */
+static int run_dirlist_fork_test()
+{
+   char path[4096];
+   dirlist_set_t set;
+   DIR *d;
+   pid_t pid;
+   int status, i, count = 0;
+
+   dirlist_path(path, sizeof(path), "big");
+   if (read_real_dir(path, &set) == -1)
+      return -1;
+   log_dirlist_load(path);
+   d = opendir(path);
+   if (!d) {
+      err_printf("opendir(%s) failed: %s\n", path, strerror(errno));
+      free_dirlist_set(&set);
+      return -1;
+   }
+   for (i = 0; i < 100; i++)
+      readdir(d);
+
+   pid = fork();
+   if (pid == -1) {
+      err_printf("fork failed: %s\n", strerror(errno));
+      closedir(d);
+      free_dirlist_set(&set);
+      return -1;
+   }
+   if (pid == 0) {
+      while (readdir(d))
+         count++;
+      closedir(d);
+      _exit(count == set.count - 100 ? 0 : 1);
+   }
+   waitpid(pid, &status, 0);
+   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      err_printf("Forked child did not read the remaining %d entries of %s\n", set.count - 100, path);
+      closedir(d);
+      free_dirlist_set(&set);
+      return -1;
+   }
+   closedir(d);
+   free_dirlist_set(&set);
+   return 0;
+}
+
+static int run_dirlist_tests()
+{
+   char *opts_s;
+   int result = 0;
+
+   if (fork_mode || forkexec_mode || nompi_mode || chdir_mode)
+      return 0;
+
+   opts_s = getenv("LDCS_OPTIONS");
+   dirlist_reloc_enabled = opts_s && (strtoul(opts_s, NULL, 10) & DIRLIST_OPT_RELOCDIR);
+   if (!realpath(STR(LPATH) "/dirlist_root", dirlist_root)) {
+      err_printf("Could not find dirlist_root in %s: %s\n", STR(LPATH), strerror(errno));
+      return -1;
+   }
+
+   result |= run_dirlist_read_test("basic");
+   result |= run_dirlist_read_test("basic/subdir");
+   result |= run_dirlist_read_test("empty");
+   result |= run_dirlist_read_test("big");
+   result |= run_dirlist_read_test("names");
+   result |= run_dirlist_read_test("realdir");
+   result |= run_dirlist_errors();
+   result |= run_dirlist_seek_tests();
+   result |= run_dirlist_dirfd_tests();
+   result |= run_dirlist_misc_tests();
+   result |= run_dirlist_passthrough_tests();
+   result |= run_dirlist_thread_tests();
+   result |= run_dirlist_fork_test();
+
+   return result;
+}
+
 void push_cwd()
 {
    getcwd(oldcwd, 4096);
@@ -1475,6 +2232,10 @@ int run_test()
       return -1;
 
    run_alias_tests();
+   if (had_error)
+      return -1;
+
+   run_dirlist_tests();
    if (had_error)
       return -1;
    

@@ -388,6 +388,7 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
     int crash_altstack = 0;
     json_t *crash_log = NULL;
     const char *relocaout = NULL, *reloclibs = NULL, *relocexec = NULL, *relocpython = NULL;
+    const char *relocdir = NULL;
     const char *followfork = NULL, *preload = NULL, *level = NULL;
     const char *pyprefix = NULL, *commpaths = NULL;
     char *numafiles = NULL, *cachepaths = NULL;
@@ -412,7 +413,7 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
      *  supplied by the user, but not unpacked (This handles typos, etc).
      */
     if (json_unpack_ex (opts, &error, JSON_STRICT,
-                        "{s?i s?i s?i s?i s?s s?s s?s s?s s?s s?s s?s s?i s?s s?s s?s s?s s?i s?i s?o}",
+                        "{s?i s?i s?i s?i s?s s?s s?s s?s s?s s?s s?s s?s s?i s?s s?s s?s s?s s?i s?i s?o}",
                         "noclean", &noclean,
                         "nostrip", &nostrip,
                         "push", &push,
@@ -422,6 +423,7 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
                         "reloc-libs", &reloclibs,
                         "reloc-exec", &relocexec,
                         "reloc-python", &relocpython,
+                        "reloc-dir", &relocdir,
                         "python-prefix", &pyprefix,
                         "commpaths", &commpaths,
                         "numa", &numa,
@@ -458,6 +460,8 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
        had_error |= parse_yesno(&ctx->params.opts, OPT_RELOCEXEC, relocexec);
     if (relocpython)
        had_error |= parse_yesno(&ctx->params.opts, OPT_RELOCPY, relocpython);
+    if (relocdir)
+       had_error |= parse_yesno(&ctx->params.opts, OPT_RELOCDIR, relocdir);
     if (preload)
        ctx->params.preloadfile = (char *) preload;
     if (numa) {
@@ -507,6 +511,7 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
           ctx->params.opts |= OPT_RELOCAOUT;
           ctx->params.opts |= OPT_RELOCSO;
           ctx->params.opts |= OPT_RELOCPY;
+          ctx->params.opts |= OPT_RELOCDIR;
           ctx->params.opts |= OPT_RELOCEXEC;
           ctx->params.opts |= OPT_FOLLOWFORK;
           ctx->params.opts &= ~((opt_t) OPT_STOPRELOC);
@@ -516,6 +521,7 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
           ctx->params.opts &= ~((opt_t) OPT_RELOCAOUT);
           ctx->params.opts |= OPT_RELOCSO;
           ctx->params.opts |= OPT_RELOCPY;
+          ctx->params.opts |= OPT_RELOCDIR;
           ctx->params.opts &= ~((opt_t) OPT_RELOCEXEC);
           ctx->params.opts |= OPT_FOLLOWFORK;
           ctx->params.opts &= ~((opt_t) OPT_STOPRELOC);
@@ -525,6 +531,7 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
           ctx->params.opts &= ~((opt_t) OPT_RELOCAOUT);
           ctx->params.opts &= ~((opt_t) OPT_RELOCSO);
           ctx->params.opts &= ~((opt_t) OPT_RELOCPY);
+          ctx->params.opts &= ~((opt_t) OPT_RELOCDIR);
           ctx->params.opts &= ~((opt_t) OPT_RELOCEXEC);
           ctx->params.opts |= OPT_FOLLOWFORK;
           ctx->params.opts |= OPT_STOPRELOC;
@@ -534,6 +541,7 @@ static int sp_getopts (flux_shell_t *shell, struct spindle_ctx *ctx)
           ctx->params.opts &= ~((opt_t) OPT_RELOCAOUT);
           ctx->params.opts &= ~((opt_t) OPT_RELOCSO);
           ctx->params.opts &= ~((opt_t) OPT_RELOCPY);
+          ctx->params.opts &= ~((opt_t) OPT_RELOCDIR);
           ctx->params.opts &= ~((opt_t) OPT_RELOCEXEC);
           ctx->params.opts |= OPT_FOLLOWFORK;
           ctx->params.opts &= ~((opt_t) OPT_STOPRELOC);
@@ -567,6 +575,7 @@ static int sp_init (flux_plugin_t *p,
     const char *debug;
     const char *tmpdir;
     const char *test;
+    const char *user;
     const char *spindle_enabled;
     const char *crash_log;
 
@@ -612,6 +621,14 @@ static int sp_init (flux_plugin_t *p,
     }
     setenv ("TMPDIR", tmpdir, 1);
 
+    user = flux_shell_getenv(shell, "USER");
+    if (user) {
+       setenv("USER", user, 1);
+    }
+    else {
+       unsetenv("USER");
+    }
+    
     spindle_enabled = flux_shell_getenv (shell, "SPINDLE");
     if (spindle_enabled)
        setenv("SPINDLE", spindle_enabled, 1);

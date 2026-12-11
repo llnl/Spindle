@@ -182,6 +182,50 @@ int send_stat_request(int fd, char *path, int is_lstat, char *newpath)
    return 0;
 }
 
+int send_dirlist_request(int fd, char *path, char *newpath)
+{
+   int path_len = strlen(path) + 1;
+   ldcs_message_t message;
+
+   if (path_len >= MAX_PATH_LEN+1) {
+      err_printf("opendir path of %s is too long for Spindle\n", path);
+      return -1;
+   }
+
+   strncpy(newpath, path, MAX_PATH_LEN+1);
+   newpath[MAX_PATH_LEN] = '\0';
+
+   message.header.type = LDCS_MSG_DIRLIST_QUERY;
+   message.header.len = path_len;
+   message.data = newpath;
+
+   COMM_LOCK;
+
+   debug_printf3("sending message of type: dirlist_query len=%lu data='%s'\n",
+                 message.header.len, message.data);
+   client_send_msg(fd, &message);
+
+   client_recv_msg_static(fd, &message, LDCS_READ_BLOCK);
+
+   COMM_UNLOCK;
+
+   if (message.header.type == LDCS_MSG_STAT_ANSWER_SELF) {
+      debug_printf3("Got self response on opendir of %s\n", path);
+      newpath[0] = '\0';
+      return STAT_SELF;
+   }
+   if (message.header.type != LDCS_MSG_DIRLIST_ANSWER) {
+      err_printf("Got unexpected message of type %d\n", message.header.type);
+      return -1;
+   }
+   if (message.header.len == 0) {
+      debug_printf3("Server could not produce a directory listing for %s\n", path);
+      *newpath = '\0';
+   }
+
+   return 0;
+}
+
 int send_existance_test(int fd, char *path, int *exists)
 {
    ldcs_message_t message;

@@ -39,6 +39,7 @@ extern struct lock_t comm_lock;
 int send_existance_test(int fd, char *path, int *exists);
 #define STAT_SELF 1
 int send_stat_request(int fd, char *path, int islstat, char *result);
+int send_dirlist_request(int fd, char *path, char *result);
 int send_ldso_info_request(int fd, const char *ldso_path, char *result_path);
 int send_orig_path_request(int fd, const char *path, char *newpath);
 int send_dirlists_request(int fd, char **local_result, char **exece_result, char **to_free);
