@@ -794,47 +794,6 @@ static std::vector<std::string> deduplicate_paths(const std::vector<std::string>
    return result;
 }
 
-// Check if a path contains Python libraries
-static bool is_valid_python_prefix(const std::string& path)
-{
-   // Check for lib/python* or lib64/python* directories
-   std::string lib_path = path + "/lib";
-   std::string lib64_path = path + "/lib64";
-
-   DIR* dir = opendir(lib_path.c_str());
-   if (dir) {
-      struct dirent* entry;
-      while ((entry = readdir(dir)) != nullptr) {
-         if (strncmp(entry->d_name, "python", 6) == 0) {
-            closedir(dir);
-            return true;
-         }
-      }
-      closedir(dir);
-   }
-
-   dir = opendir(lib64_path.c_str());
-   if (dir) {
-      struct dirent* entry;
-      while ((entry = readdir(dir)) != nullptr) {
-         if (strncmp(entry->d_name, "python", 6) == 0) {
-            closedir(dir);
-            return true;
-         }
-      }
-      closedir(dir);
-   }
-
-   return false;
-}
-
-// Wrapper that returns just paths (for backward compatibility)
-static std::vector<std::string> discover_python_prefixes()
-{
-   PythonDiscoveryResult result = discover_python_paths();
-   return deduplicate_paths(result.paths);
-}
-
 // Returns the first remote mount at or under prefix, or nullptr if there is none.
 static const MountPoint* find_remote_mount_under(const std::string& prefix, const std::vector<MountPoint>& mounts)
 {
