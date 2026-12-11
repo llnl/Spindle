@@ -291,7 +291,17 @@ of hostnames used in the job. The FE API functions are:
     `spindleRunBE()` function on the BEs. It will return after the initial
     connection has been established.
 
+    If a Spindle server cannot be reached, exits, or stops responding during
+    startup, `spindleInitFE` returns non-zero. Each server's startup is limited
+    by the env var COBO_CONNECT_TIMELIMIT (seconds, default 60).
+
     This function return 0 on success and non-0 on error.
+
+-   `const char *spindleGetInitFEError(void)`
+
+    This function returns a string describing why the most recent call to
+    `spindleInitFE` failed, or NULL if that call did not fail. It remains valid
+    until the next call to `spindleInitFE`.
 
 -   `int spindleWaitForCloseFE(spindle_args_t *params)`
 
