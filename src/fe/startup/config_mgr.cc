@@ -639,7 +639,21 @@ bool getDefaultsConfigMap(ConfigMap &confmap, string &errstring) {
    return true;
 }
 
-bool gatherAllConfigInfo(int argc, char *argv[], bool inExecutable, ConfigMap &config, string &errmessage) {
+#if defined(REQUIRE_CONFIG_FILE)
+static string missingConfigFileMessage(const string &user_config_file) {
+   stringstream ss;
+   ss << "Spindle requires a configuration file named spindle.conf, and none was found.\n"
+      << "  Spindle looked for:\n"
+      << "    " << PKGSYSCONFDIR << "/spindle.conf\n"
+      << "    " << (user_config_file.empty() ? string("$HOME/.spindle/spindle.conf (HOME is not set)") : user_config_file) << "\n"
+      << "  Only one needs to exist, and it may be empty.  The spindle-config-helper program, installed with Spindle,\n"
+      << "  can generate a spindle.conf for this system.  See the INSTALL file (section 6) or 'man spindle' for details.";
+   return ss.str();
+}
+#endif
+
+bool gatherAllConfigInfo(int argc, char *argv[], bool inExecutable, ConfigMap &config, string &errmessage,
+                         bool require_config_file) {
    initOptionsList();
    ConfigMap defaults("[DEFAULTS]");
    bool result;
@@ -653,7 +667,11 @@ bool gatherAllConfigInfo(int argc, char *argv[], bool inExecutable, ConfigMap &c
    }
    config.mergeOnto(defaults);
 
+   bool found_config_file = false;
+
    ConfigFile system_spindle_conf(PKGSYSCONFDIR "/spindle.conf");
+   if (!system_spindle_conf.openError())
+      found_config_file = true;
    if (system_spindle_conf.openError()) {
       debug_printf("Skipping reading system config: %s\n", system_spindle_conf.errorString().c_str());
    }
@@ -670,6 +688,8 @@ bool gatherAllConfigInfo(int argc, char *argv[], bool inExecutable, ConfigMap &c
    const char *user_home = getenv("HOME");
    string user_config_file = user_home ? (string(user_home) + "/.spindle/spindle.conf") : "";
    ConfigFile user_spindle_conf(user_config_file);
+   if (!user_spindle_conf.openError())
+      found_config_file = true;
    if (user_spindle_conf.openError()) {
       debug_printf("Skipping reading user config: %s\n", user_spindle_conf.errorString().c_str());
    }
@@ -690,6 +710,19 @@ bool gatherAllConfigInfo(int argc, char *argv[], bool inExecutable, ConfigMap &c
       return false;
    }
    config.mergeOnto(cmdline_config);
+
+   // Checked after the command line is parsed: --help, --usage and --version exit inside parseArgs in
+   // the executable, so they still work on a machine that has no spindle.conf yet.
+#if defined(REQUIRE_CONFIG_FILE)
+   if (require_config_file && !found_config_file) {
+      errmessage = missingConfigFileMessage(user_config_file);
+      debug_printf("Aborting: no spindle.conf file found\n");
+      return false;
+   }
+#else
+   (void) require_config_file;
+   (void) found_config_file;
+#endif
 
    config.debugPrint();
    return true;

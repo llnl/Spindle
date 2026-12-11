@@ -1,0 +1,791 @@
+.TH SPINDLE-CONFIG-HELPER 1 "December 2026" "Spindle 0.13" "User Commands"
+.SH NAME
+spindle-config-helper \- generate and validate Spindle configuration files
+.SH SYNOPSIS
+.B spindle-config-helper
+[\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fB\-\-config\-help\fR]
+.SH DESCRIPTION
+.B spindle-config-helper
+examines the environment it is run in and prints a
+.I spindle.conf
+suitable for that environment, with comments that explain what it found and
+what it decided.
+It checks which filesystems are node-local, whether
+.B $TMPDIR
+can be used for Spindle's sockets and caches, which Python installations the
+user's programs will use, whether ssh works between nodes, and whether Munge
+works.
+.PP
+It is meant to be run
+.IR "in the environment Spindle will run in" :
+the same shell, the same environment variables, the same user, the same
+nodes.
+A variable that is unset when the helper runs is assumed to be unset when
+Spindle runs.
+.PP
+The helper only reads.
+It writes the configuration to standard output and never edits a
+.I spindle.conf
+itself.
+Review the output, then save it as
+.IR ~/.spindle/spindle.conf .
+.PP
+Run it as an MPI program on at least two nodes (see
+.BR "MPI REQUIREMENT" ).
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print usage and exit with status 0.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit with status 0.
+.TP
+.B \-\-config\-help
+Print the syntax of every Spindle configuration option, with defaults, and
+exit with status 0.
+.PP
+Any other argument that begins with
+.B \-
+(including
+.BR \-\- )
+prints
+.RB `` "Error: Unknown option" ''
+and exits with status 1.
+The helper takes no Spindle options on its command line.
+Options are read only from the system and user
+.I spindle.conf
+files (see
+.BR FILES ).
+Arguments that do not begin with
+.B \-
+are ignored.
+.SH INSTRUCTIONS
+.IP 1. 4
+Set
+.B PYTHONHOME
+to the Python installation the programs will use, if it is set when they are run.
+.IP 2. 4
+Set
+.B TMPDIR
+to node-local temporary storage (for example
+.IR /tmp ).
+.IP 3. 4
+Run the helper as any parallel program is run:
+.RS 4
+.nf
+flux run \-N2 \-n2 spindle-config-helper
+srun \-N2 \-n2 spindle-config-helper
+.fi
+.RE
+.IP 4. 4
+Read the output.
+Every path that was changed, dropped or kept with a doubt has a comment
+saying why.
+Then redirect or copy it to
+.IR ~/.spindle/spindle.conf .
+.SH OUTPUT
+The output is a
+.I spindle.conf
+fragment.
+Comments (lines starting with
+.BR # )
+come first, then one block per setting:
+.BR commpaths ,
+.BR cachepaths ,
+.BR python\-prefix
+and
+.BR local\-prefix .
+Only these four settings are written.
+.PP
+Comment prefixes:
+.TP
+.B WARNING:
+Something needs attention.
+A path was left out or kept with a doubt, a variable is unset, or a test failed.
+.TP
+.B NOTE:\fR (or \fBNote:\fR)
+Information.
+A default entry that does not apply here was skipped, a Python installation
+was added, or a test passed.
+.TP
+.B CRITICAL:
+No usable configuration could be produced (see
+.BR "EXIT STATUS" ).
+.PP
+A comment is written for every path that is changed or left out.
+Nothing is removed silently.
+.PP
+When the value of a setting ends up empty, its line is written commented out
+(\fB# name =\fR) so that it does not override anything.
+.SH SETTINGS
+.SS commpaths and cachepaths
+Colon-separated lists of candidate directories for Spindle's sockets and for
+its file cache.
+Spindle itself appends
+.I /spindle.$NUMBER
+to every entry and uses the first candidate that works, so the helper checks the
+directory named in the setting, not the directory Spindle will create inside it.
+.PP
+If neither setting is configured, the default is
+.BR $TMPDIR .
+In that case the helper chooses the first of
+.BR $TMPDIR ,
+.BR $TEMPDIR
+and
+.B $TMP
+(in that order) that is an existing, writable (the helper creates and removes a
+test file), local directory, and writes it in place of
+.BR $TMPDIR .
+If none qualifies it uses
+.IR /tmp ,
+and if that does not qualify either it prints
+.B CRITICAL
+and writes no path settings at all.
+A
+.B WARNING
+is printed when
+.B TMPDIR
+is unset or unusable.
+The path is written as found, not with symlinks resolved.
+.PP
+If the setting is configured, the list is checked entry by entry, and
+entries are written in the order given.
+If every entry is rejected, the helper substitutes the directory it would
+have chosen by default and says so (\fBNOTE: No usable paths found, using ...\fR),
+\fIbut only if the other of the two settings still uses the default\fR.
+If both are configured and every entry of one is rejected, that setting is
+written commented out, with the reason for each entry, and no fallback is
+offered.
+.PP
+An entry is left out, with a
+.B WARNING: Left out <entry>: <reason>
+comment, if:
+.IP \(bu 2
+it is empty, or an undefined variable appears in it
+.RB ( "Variable is not set" ,
+.BR "Variable expands to empty string" ,
+.BR "Cannot expand path" ).
+.IP \(bu 2
+it begins with
+.BR ~ ,
+which Spindle does not expand
+.RB ( "Path begins with '~'" ).
+.IP \(bu 2
+it is not absolute
+.RB ( "Path is not absolute" ).
+This includes
+.B commpaths = ""
+because Spindle does not treat quotes specially; it would be a relative path
+named with two quote characters.
+.IP \(bu 2
+it exists but the current user cannot write to it
+.RB ( "Path exists but is not writable" ).
+.IP \(bu 2
+it does not exist and the nearest existing parent cannot be written to
+.RB ( "parent directory is not writable" ).
+.IP \(bu 2
+it is on a remote filesystem
+.RB ( "Path is on REMOTE filesystem" ).
+.PP
+A path that does not exist, but whose nearest existing parent is writable,
+is kept with a note that Spindle will create it.
+.PP
+An entry is kept, with a
+.B WARNING: Kept <entry>, ...
+comment, if:
+.IP \(bu 2
+its filesystem cannot be identified, because it lies under no mount the helper
+knows about.
+The helper has no evidence against it, so it keeps it, but it may not be node-local.
+.IP \(bu 2
+(commpaths only) it contains a space.
+This is a Spindle bug; see
+.BR "KNOWN SPINDLE BUGS" .
+.PP
+Entries that were Spindle's own compiled-in defaults are reported with
+.B NOTE: Not including default entry
+rather than
+.BR WARNING ,
+since they were not requested.
+.PP
+Every entry that passes is written to the output, in the order given.
+Comments above the setting describe the filesystems the written entries are on.
+If they are all on one filesystem there is one line, for example
+.BR "# commpaths: Local xfs filesystem, 900GB available" .
+If they are on several, there is one line per filesystem, naming its entries:
+.PP
+.RS
+.nf
+# commpaths: /dev/shm/x: Local tmpfs filesystem, 251GB available
+# commpaths: /tmp, /var/tmp: Local xfs filesystem, 900GB available
+.fi
+.RE
+.PP
+Lines appear in the order each filesystem is first met, and entries on the same filesystem share a line
+even if other entries lie between them.
+An entry whose filesystem could not be identified has no line of its own; it carries the
+.B Kept ... filesystem type is unknown
+warning instead.
+An entry in
+.IR /proc ,
+.I /sys
+or
+.I /dev
+(but not
+.IR /dev/shm ,
+see below) is described as
+.BR "Kernel filesystem" .
+.SS python-prefix
+A colon-separated list of directories Spindle treats as Python installations;
+every entry is used as a path prefix that selects files to cache.
+.PP
+The helper writes the configured entries, then adds what it discovers.
+Discovery runs only on rank 0:
+.IP 1. 4
+Unset
+.B PYTHONHOME
+for a moment, find
+.B python3
+(then
+.BR python )
+with the shell's
+.B which
+(so the current
+.B PATH
+decides, and shell aliases are not seen), and ask it for
+.B sys.prefix
+and every entry of
+.BR sys.path .
+.IP 2. 4
+If
+.B PYTHONHOME
+is set, run
+.I $PYTHONHOME/bin/python3
+(then
+.IR bin/python )
+and do the same.
+.PP
+Paths that were found by running Python are kept only if they are
+.IR directories .
+A
+.B sys.path
+entry that is a file (a
+.I .zip
+or
+.I .egg
+on
+.BR PYTHONPATH ,
+for example) is reported as
+.B NOTE: Skipped <path> from Python discovery: not a directory
+and not written.
+.PP
+Two kinds of directory are found and they are checked differently:
+.IP \(bu 2
+Installation prefixes (each
+.B sys.prefix
+that was found, such as
+.IR /usr ).
+These must contain
+.I bin/python
+or
+.IR bin/python3 .
+.IP \(bu 2
+Module directories (the other
+.B sys.path
+entries, such as
+.I /opt/nersc/pymon
+or a
+.I site-packages
+directory).
+These normally have no
+.I bin/
+and need not.
+They only have to exist and be directories.
+.PP
+A configured entry, and any installation prefix, must exist and contain
+.I bin/python
+or
+.IR bin/python3 .
+An entry that does not is left out with a
+.B WARNING
+(an entry from Spindle's compiled-in default list gets a
+.B NOTE
+instead).
+.PP
+If
+.B PYTHONHOME
+is set but no usable Python is found there, a
+.B WARNING
+says so.
+If no valid entry remains,
+.B WARNING: No valid Python installations found
+is printed and the setting is written commented out.
+.PP
+Entries are not de-duplicated against one another except that a discovered
+path is not added twice, and a discovered path is not added if it is already
+configured.
+Discovered entries inside one another (for example
+.I /usr
+and
+.IR /usr/lib/python3.9 )
+are reduced to the outermost.
+.SS local-prefix
+A colon-separated list of directories Spindle treats as node-local, so it does
+not cache anything beneath them.
+The helper builds it from the top-level directories of
+.IR / :
+.IP \(bu 2
+.IR /proc ,
+.I /sys
+and
+.I /dev
+are always included.
+.IP \(bu 2
+Every other top-level directory is included unless it is on a remote
+filesystem or has a remote filesystem mounted at or below it.
+A symbolic link such as
+.I /bin \-> usr
+is judged by where it points, but is listed under its own name.
+A link that points nowhere is not listed.
+Names beginning with
+.B .
+are not listed.
+.PP
+Spindle's own default entries, plus anything in the system or user
+.IR spindle.conf ,
+are merged with the generated list.
+A default entry that has a remote filesystem on or under it is dropped with a
+.B NOTE: Not including default entry
+comment.
+An entry added by the user that has one is kept, with a
+.B WARNING
+naming the remote mount.
+An added entry that is not a problem gets
+.BR "NOTE: User added" .
+.PP
+Every entry is written with a trailing
+.BR / .
+Spindle matches an entry as a plain string prefix of the file name, so the
+trailing slash is what stops
+.I /var/
+from matching
+.IR /variable .
+.PP
+The helper does not check added local-prefix entries beyond the
+remote-mount test.
+An entry that is relative, or begins with
+.BR ~ ,
+is written as given and
+.I never matches anything
+because Spindle only compares absolute paths; the helper does not warn about it.
+.SH HOW PATHS ARE READ
+Path settings are expanded by calling Spindle's own routine
+.RB ( parse_location ),
+so the helper judges the same string Spindle will use.
+The rules are Spindle's, not the shell's:
+.IP \(bu 2
+.B $NAME
+is replaced by the environment variable
+.BR NAME .
+A name is made of letters and underscores only, so in
+.B $DIR2
+the name is
+.B DIR
+and the
+.B 2
+is ordinary text.
+.IP \(bu 2
+.B $NUMBER
+is always the Spindle session number (it is never an environment variable).
+The helper accepts it, and analyses the path with a placeholder number.
+An environment variable named
+.B NUMBER
+is therefore never consulted, so it cannot be used in a path.
+.IP \(bu 2
+.B ~
+and
+.B ${NAME}
+are not expanded.
+A leading
+.B ~
+is reported and the entry left out.
+.B ${NAME}
+leaves a
+.B $
+with no name, which Spindle rejects; the entry is left out.
+.IP \(bu 2
+A backslash makes the next character literal.
+.IP \(bu 2
+Quotes are ordinary characters.
+.IP \(bu 2
+Spaces are kept; the whole path is analysed.
+(But see
+.BR "KNOWN SPINDLE BUGS" .)
+.IP \(bu 2
+Lists are split on
+.B :
+only.
+.PP
+Before a path is matched to a filesystem it is made absolute and has its symbolic
+links resolved.
+If the path does not exist yet, the part that does exist is resolved and the
+rest is appended unchanged (a
+.B ..
+in the part that does not exist cannot be resolved).
+This matters: a new directory under a link that points into NFS is on NFS.
+.SH HOW FILESYSTEMS ARE CLASSIFIED
+The helper reads
+.I /proc/mounts
+once and works with that table.
+.IP \(bu 2
+Octal escapes in mount points (\fB\\040\fR for a space, and so on) are decoded.
+.IP \(bu 2
+When two mounts have the same mount point, the one listed last is used, as the
+kernel does.
+.IP \(bu 2
+A path belongs to the mount with the longest mount point that is a parent of
+it (a mount at
+.B /
+is the parent of everything).
+.IP \(bu 2
+Mounts of these types are ignored:
+.BR proc ,
+.BR sysfs ,
+.BR devtmpfs ,
+.BR devpts ,
+.BR securityfs ,
+.BR pstore ,
+.BR autofs ,
+.BR mqueue ,
+.BR hugetlbfs ,
+anything beginning with
+.B cgroup
+or
+.BR bpf ,
+and
+.B tmpfs
+mounted at or below
+.IR /run ,
+.IR /sys ,
+or
+.I /dev
+(except
+.IR /dev/shm ).
+.IP \(bu 2
+Remote types are:
+.BR nfs ,
+.BR nfs4 ,
+.BR lustre ,
+.BR gpfs ,
+.BR panfs ,
+.BR ceph ,
+.BR glusterfs ,
+.BR afs ,
+.BR smbfs ,
+.BR cifs ,
+and
+.B fuse.
+followed by any of these.
+.B "Any other type, including types the helper has never heard of, is treated as local."
+Filesystems such as DVS and CernVM-FS are not in the list, so they are treated as
+local (a known limitation).
+.IP \(bu 2
+.B overlay
+is treated as local when judging a path, although
+.BR local\-prefix 's
+descriptive comment says overlays are assumed non-local.
+The two disagree; see
+.BR "KNOWN LIMITATIONS" .
+.IP \(bu 2
+Local mounts with less than 1 GB available are left out of the table, so a path
+on one is judged by the mount that contains it.
+.IP \(bu 2
+A mount point that cannot be written to by the current user is
+.I not
+excluded.
+Whether the current user can write to a particular directory is checked separately for each
+path.
+.IP \(bu 2
+A path that matches no mount is of unknown type; see
+.B commpaths
+above.
+.IP \(bu 2
+Paths under
+.I /dev/shm
+are ordinary paths, checked for existence, writability and filesystem like any
+other.
+Only
+.IR /proc ,
+.I /sys
+and the rest of
+.I /dev
+are treated as kernel filesystems and accepted without further checking.
+.SH ENVIRONMENT
+.TP
+.B PYTHONHOME
+If set, the Python under it is examined in addition to the system Python.
+Unset, a
+.B WARNING
+is printed.
+.TP
+.BR TMPDIR ", " TEMPDIR ", " TMP
+Candidates for the default
+.B commpaths
+and
+.B cachepaths
+in that order.
+.TP
+.B PATH
+Decides which
+.B python3
+or
+.B python
+is found.
+.TP
+.BR HOME
+Locates
+.IR ~/.spindle/spindle.conf .
+.TP
+.B SANDBOX_ENGINE
+If set, the Munge daemon is not tested (only that the binary exists).
+.PP
+Any variable mentioned in a configured path must be set.
+.PP
+The helper decides it is running under MPI if any of
+.BR PMI_RANK ,
+.BR PMI_SIZE ,
+.BR PMIX_RANK ,
+.BR SLURM_PROCID ,
+.BR SLURM_NTASKS ,
+.BR FLUX_TASK_RANK ,
+.BR FLUX_JOB_SIZE ,
+.B OMPI_COMM_WORLD_RANK
+or
+.B MPI_LOCALRANKID
+is set.
+Otherwise it runs as a single process and prints a
+.B WARNING
+that the environment may not match what parallel programs see.
+.SH FILES
+.TP
+.I $sysconfdir/spindle/spindle.conf
+System-wide Spindle configuration.
+.TP
+.I ~/.spindle/spindle.conf
+Per-user configuration.
+.PP
+Settings are merged: Spindle's compiled-in defaults, then the system file, then
+the user file.
+List settings
+.RB ( python\-prefix ,
+.BR local\-prefix )
+are
+.I added to
+the list from the earlier
+.I file
+(the compiled-in default, then the system file, then the user file).
+In
+.B python\-prefix
+the user file's entries come
+.I first
+and the system file's after them; the generated
+.B local\-prefix
+is sorted, so order does not apply.
+.BR commpaths
+and
+.BR cachepaths
+are
+.I replaced
+by the later file's value.
+Within a single file, a setting repeated on a later line replaces the earlier
+line, for every setting (two
+.B local\-prefix
+lines in one file give only the second).
+.B commpath
+and
+.B cachepath
+are accepted in a file as synonyms for the plural forms.
+Lines with an empty value (\fBname =\fR) are ignored, so they cannot clear a list.
+A line that is not of the form
+.B name = value
+is an error: the helper prints
+.B Error: Config parse error ... No '=' character found
+to standard error and exits with status 1.
+.PP
+Two other mistakes are
+.I not
+reported, by the helper or (as observed) by Spindle: an option name it does not
+know, and a value of the wrong type for a known option (for example
+.BR "port = notanumber" ).
+Both are ignored, so a misspelled option has no effect in either program, and the
+helper's output does not mention it.
+.PP
+Spindle will not run unless at least one of the two files exists; an empty file
+is enough.
+The helper does not need one.
+.TP
+.I /proc/mounts
+The mount table.
+.SH EXIT STATUS
+.TP
+.B 0
+The helper ran and produced output.
+.B This includes the case where it printed CRITICAL and wrote no path settings:
+check the output for
+.BR CRITICAL ,
+not only the exit status.
+.TP
+.B 1
+An unknown command-line option, or a line in a
+.I spindle.conf
+that is not of the form
+.BR "name = value" .
+.SH MPI REQUIREMENT
+Run the helper as an MPI program on at least two nodes.
+With one rank (or outside MPI) it still prints a configuration, with a
+.B WARNING
+that ssh was not tested between nodes.
+.PP
+Rank 0 alone prints the output and does the Python discovery.
+Every rank reads the mount table, and every rank takes part in the ssh test.
+.SH SSH TEST
+Each rank reports its hostname, then tests ssh to the next rank, the last rank
+testing rank 0:
+.PP
+.RS
+ssh \-o BatchMode=yes \-o ConnectTimeout=10 \-o StrictHostKeyChecking=no
+\-o UserKnownHostsFile=/dev/null \-o LogLevel=ERROR \-\- '<host>' /bin/true
+.RE
+.PP
+The host name is passed as a single, quoted argument, after
+.BR \-\- .
+Rank 0 reports either a count of ranks and nodes tested, or a
+.B WARNING
+listing each failing pair with the reason.
+.PP
+The test does not add keys to the user's
+.I ~/.ssh/known_hosts
+and, because host keys are not checked, it
+.I will not notice
+a changed host key that an interactive ssh would refuse.
+It tests only that a password-less login can be started.
+.SH MUNGE TEST
+Rank 0 checks that
+.I /usr/bin/munge
+exists and, unless
+.B SANDBOX_ENGINE
+is set, runs
+.B munge \-n
+and reports whether it succeeded.
+.SH EXAMPLES
+Print a configuration on one node (without the ssh test):
+.PP
+.RS
+.nf
+spindle-config-helper
+.fi
+.RE
+.PP
+Under a resource manager, saving the result:
+.PP
+.RS
+.nf
+flux run \-N2 \-n2 spindle-config-helper > ~/.spindle/spindle.conf
+srun \-N2 \-n2 spindle-config-helper | tee spindle.conf
+.fi
+.RE
+.PP
+List only the things that need attention:
+.PP
+.RS
+.nf
+spindle-config-helper | grep \-E 'WARNING|CRITICAL'
+.fi
+.RE
+.PP
+Print every Spindle option and its syntax:
+.PP
+.RS
+.nf
+spindle-config-helper \-\-config\-help
+.fi
+.RE
+.SH KNOWN SPINDLE BUGS
+These are bugs in Spindle itself that the helper cannot fix.
+.TP
+.B A space in a commpaths entry
+Makes the application crash at start-up, and
+.B spindle
+exit with status 255 and no message.
+The pipe transport joins two file names, which contain the commpath, into a
+space-separated string and reads them back with
+.BR sscanf ,
+which splits a name at the space.
+.B cachepaths
+is not affected.
+The helper keeps such an entry and prints a
+.BR WARNING .
+.TP
+.B A commpaths or cachepaths entry whose parent directory has the setgid bit
+Makes
+.B spindle
+exit with status 255 and no message: Spindle creates its directory with the
+setgid bit set and then requires mode 0700 exactly.
+Group-owned project directories are often setgid.
+The helper does not currently warn about this.
+.TP
+.B --commpath
+is documented as a synonym for
+.BR \-\-commpaths ,
+but the option parser rejects it.
+.TP
+.B $NUMBER
+in a path always means the Spindle session number; an environment variable called
+.B NUMBER
+is never consulted.
+.SH KNOWN LIMITATIONS
+.IP \(bu 2
+Filesystem types not in the list of remote types are treated as local.
+.IP \(bu 2
+Overlay is judged local, but described as non-local in one comment.
+.IP \(bu 2
+Bind mounts are not recognised as such; a path is judged by the type
+/proc/mounts gives the mount.
+.IP \(bu 2
+The helper's exit status is 0 even when it could produce no usable
+configuration.
+.IP \(bu 2
+Local mounts under 1 GB are ignored.
+.IP \(bu 2
+A path is judged at the moment the helper runs; a directory that fills up,
+or a mount that appears later, is not noticed.
+.IP \(bu 2
+Relative or
+.B ~
+entries added to
+.B local\-prefix
+are written without a warning.
+.SH TESTING
+Two environment variables exist only for the test suite.
+They are not supported for any other use.
+.TP
+.B SPINDLE_CONFIG_HELPER_MOUNTS
+The name of a file read in place of
+.IR /proc/mounts .
+.TP
+.B SPINDLE_CONFIG_HELPER_ROOT
+A directory listed in place of
+.I /
+when building
+.BR local\-prefix .
+.PP
+The tests run with
+.BR "make check" .
+.SH SEE ALSO
+.BR spindle (1)
+.PP
+Spindle documentation: https://github.com/hpc/Spindle
+.SH AUTHOR
+The Spindle development team at Lawrence Livermore National Laboratory.
+.SH BUGS
+Report bugs to the Spindle issue tracker at https://github.com/hpc/Spindle/issues
