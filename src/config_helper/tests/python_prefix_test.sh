@@ -1,0 +1,66 @@
+#!/bin/sh
+# Regression test for how spindle-config-helper builds its python-prefix line.
+#
+# Bug (Perlmutter, Dec 2026): discovery found two python locations, /usr (sys.prefix) and
+# /opt/nersc/pymon (a sys.path entry that holds modules and has no bin/).  The output said
+# "NOTE: Added /opt/nersc/pymon from Python discovery" but python-prefix listed only /usr,
+# because every entry was required to contain bin/python* and the failing one was dropped
+# silently.  Module directories must be kept, and the notes must agree with the result.
+#
+# Usage: HELPER=/path/to/spindle-config-helper python_prefix_test.sh
+#   SPINDLE_TEST_LAUNCHER   optional prefix command (e.g. "srun -n1") if the MPI build
+#                           cannot be started as a singleton.
+# Exit status: 0 pass, 77 skipped (no python3, or the helper cannot run), anything else fails.
+
+HELPER=${HELPER:-./spindle-config-helper}
+[ -x "$HELPER" ] || { echo "SKIP: $HELPER is not executable"; exit 77; }
+command -v python3 >/dev/null 2>&1 || { echo "SKIP: no python3 on PATH"; exit 77; }
+
+WORK=$(mktemp -d "${TMPDIR:-.}/pyprefix-test.XXXXXX") || exit 99
+trap 'rm -rf "$WORK"' EXIT
+fail=0
+
+# run_helper OUTFILE [VAR=value ...]: run the helper with PYTHONHOME removed unless given.
+run_helper() {
+   out=$1; shift
+   env -u PYTHONHOME -u PYTHONPATH "$@" $SPINDLE_TEST_LAUNCHER "$HELPER" > "$out" 2>&1
+}
+
+# Value of the active (uncommented) python-prefix line, or empty.
+prefix_value() { sed -n 's/^python-prefix[[:space:]]*=[[:space:]]*//p' "$1"; }
+
+# in_list DIR LIST: is DIR one of the colon-separated entries?
+in_list() { case ":$2:" in *":$1:"*) return 0;; *) return 1;; esac; }
+
+check() { # check DESCRIPTION CONDITION-RESULT
+   if [ "$2" -eq 0 ]; then echo "ok   - $1"; else echo "FAIL - $1"; fail=1; fi
+}
+
+# A module directory: exists, contains code, has no bin/.
+mkdir -p "$WORK/moddir/pkg" && echo "x = 1" > "$WORK/moddir/pkg/__init__.py"
+MOD=$(cd "$WORK/moddir" && pwd -P)
+
+# ---- 1. a sys.path directory without bin/ is kept ------------------------------------
+run_helper "$WORK/out1" PYTHONPATH="$MOD" || { echo "SKIP: helper could not run: $(head -3 "$WORK/out1")"; exit 77; }
+val=$(prefix_value "$WORK/out1")
+in_list "$MOD" "$val"; check "module directory without bin/ is in python-prefix" $?
+
+# ---- 2. every "Added X" note names a path that really is in python-prefix -----------
+bad=0
+for added in $(sed -n 's/^# NOTE: Added \(.*\) from Python discovery$/\1/p' "$WORK/out1"); do
+   in_list "$added" "$val" || { echo "       note says Added $added, but it is not in python-prefix"; bad=1; }
+done
+check "'Added' notes agree with python-prefix" $bad
+
+# ---- 3. a sys.path entry that does not exist never appears ---------------------------
+run_helper "$WORK/out3" PYTHONPATH="$WORK/does-not-exist"
+grep -q "does-not-exist" "$WORK/out3"; [ $? -ne 0 ]; check "nonexistent PYTHONPATH entry is not reported" $?
+
+# ---- 4. a PYTHONHOME that is not a python install is still rejected ------------------
+mkdir -p "$WORK/fakehome/lib/python3"
+FAKE=$(cd "$WORK/fakehome" && pwd -P)
+env -u PYTHONPATH PYTHONHOME="$FAKE" $SPINDLE_TEST_LAUNCHER "$HELPER" > "$WORK/out4" 2>&1
+in_list "$FAKE" "$(prefix_value "$WORK/out4")"; [ $? -ne 0 ]; check "PYTHONHOME without a python binary is not in python-prefix" $?
+grep -q "^# WARNING: PYTHONHOME is set to" "$WORK/out4"; check "PYTHONHOME without a python binary is warned about" $?
+
+exit $fail

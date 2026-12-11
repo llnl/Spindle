@@ -514,8 +514,13 @@ static std::string determine_best_path(const std::vector<MountPoint>& mounts,
 }
 
 // Helper: Try to run a python binary and get its sys.prefix and sys.path
-// Returns true if successful, populating paths
-static bool query_python_paths(const std::string& python_cmd, std::set<std::string>& paths)
+// Returns true if successful, populating paths.
+//
+// If prefix_out is non-null, it receives sys.prefix (the first line printed).  The caller
+// needs it because the two kinds of entry are validated differently; see the comment on
+// PythonDiscoveryResult::module_paths.
+static bool query_python_paths(const std::string& python_cmd, std::set<std::string>& paths,
+                               std::string* prefix_out = nullptr)
 {
    std::string cmd = python_cmd + " -c \"import sys; print(sys.prefix); print('\\n'.join(sys.path))\" 2>/dev/null";
    FILE* fp = popen(cmd.c_str(), "r");
@@ -524,6 +529,7 @@ static bool query_python_paths(const std::string& python_cmd, std::set<std::stri
    }
 
    bool found_any = false;
+   bool first_line = true;
    char line[PATH_MAX];
    while (fgets(line, sizeof(line), fp) != nullptr) {
       // Remove trailing newline
@@ -532,11 +538,17 @@ static bool query_python_paths(const std::string& python_cmd, std::set<std::stri
          line[len-1] = '\0';
       }
 
+      // The script prints sys.prefix first, then one sys.path entry per line.
+      bool is_prefix_line = first_line;
+      first_line = false;
+
       if (strlen(line) > 0) {
          // Check if this looks like a valid path
          if (line[0] == '/' && access(line, F_OK) == 0) {
             paths.insert(line);
             found_any = true;
+            if (is_prefix_line && prefix_out)
+               *prefix_out = line;
          }
       }
    }
@@ -552,6 +564,24 @@ struct PythonDiscoveryResult {
    std::vector<std::string> paths;
    std::vector<std::string> warnings;
    std::vector<std::string> notes;
+
+   // Why this exists (bug seen on Perlmutter, Dec 2026):
+   //
+   // Discovery collects two different kinds of directory:
+   //   * installation prefixes: sys.prefix of each python we ran, e.g. /usr.  These have
+   //     bin/python or bin/python3, and it is meaningful to ask "is this a Python install?".
+   //   * module directories: the other sys.path entries, e.g. /opt/nersc/pymon or a
+   //     site-packages directory.  These hold importable code and normally have NO bin/.
+   //
+   // Spindle uses every python-prefix entry at runtime as a path prefix that selects files
+   // to cache (src/client/client/client.c, parse_python_prefixes), so a module directory is
+   // a perfectly good entry.  Originally every entry had to contain bin/python*, which
+   // silently dropped each module directory while still printing "Added <dir> from Python
+   // discovery", leaving the output self-contradictory (python-prefix = /usr only).
+   //
+   // So we remember which paths are module directories and exempt them from the bin/python*
+   // test.  They still must exist (query_python_paths already checks that).
+   std::set<std::string> module_paths;
 };
 
 // Discover Python installations from system python and PYTHONHOME
@@ -575,6 +605,7 @@ static PythonDiscoveryResult discover_python_paths()
 
    std::string system_python;
    bool found_system_python = false;
+   std::set<std::string> install_prefixes;  // every sys.prefix we saw, from any python
 
    // Try python3 first, then python
    FILE* fp = popen("which python3 2>/dev/null", "r");
@@ -609,8 +640,17 @@ static PythonDiscoveryResult discover_python_paths()
 
    // Query system python if found
    if (found_system_python) {
-      if (query_python_paths(system_python, all_paths)) {
+      std::set<std::string> system_paths;
+      std::string system_prefix;
+      if (query_python_paths(system_python, system_paths, &system_prefix)) {
          result.notes.push_back("Found system Python at " + system_python);
+         if (!system_prefix.empty())
+            install_prefixes.insert(system_prefix);
+         for (const auto& path : system_paths) {
+            all_paths.insert(path);
+            if (path != system_prefix)
+               result.module_paths.insert(path);
+         }
       }
    }
 
@@ -639,10 +679,15 @@ static PythonDiscoveryResult discover_python_paths()
       if (found_pythonhome_python) {
          // Try to run it and get paths
          std::set<std::string> pythonhome_paths;
-         if (query_python_paths(pythonhome_python, pythonhome_paths)) {
+         std::string pythonhome_prefix;
+         if (query_python_paths(pythonhome_python, pythonhome_paths, &pythonhome_prefix)) {
             // Success! Add PYTHONHOME paths first (they take priority)
+            if (!pythonhome_prefix.empty())
+               install_prefixes.insert(pythonhome_prefix);
             for (const auto& path : pythonhome_paths) {
                all_paths.insert(path);
+               if (path != pythonhome_prefix)
+                  result.module_paths.insert(path);
             }
             result.notes.push_back("Found PYTHONHOME Python at " + pythonhome_python);
          } else {
@@ -663,6 +708,12 @@ static PythonDiscoveryResult discover_python_paths()
    } else if (!found_system_python && had_pythonhome) {
       // Already warned about PYTHONHOME issues above
    }
+
+   // A directory that is sys.prefix for one python but merely a sys.path entry for another
+   // (e.g. $PYTHONHOME showing up in the system python's sys.path) is an installation, so it
+   // must still be held to the bin/python* test.
+   for (const auto& prefix : install_prefixes)
+      result.module_paths.erase(prefix);
 
    result.paths = std::vector<std::string>(all_paths.begin(), all_paths.end());
    return result;
@@ -1077,6 +1128,7 @@ static void generate_default_config(const ConfigMap& confmap,
 
       // For python-prefix (Spindle parameter), discover additional Python installations
       std::vector<std::string> discovered_pythons;
+      std::set<std::string> discovered_in_list;  // discovered paths we actually put in path_list
       PythonDiscoveryResult python_discovery;
       if (config_id == confPythonPrefix) {
          python_discovery = discover_python_paths();
@@ -1123,24 +1175,36 @@ static void generate_default_config(const ConfigMap& confmap,
             if (!already_present) {
                path_list.push_back(pypath);
                analyses.push_back(analyze_path(pypath, mounts, check_python));
-               comments.push_back("NOTE: Added " + pypath + " from Python discovery");
+               discovered_in_list.insert(pypath);
+               // The "Added ..." note is emitted after filtering (below), so that we never
+               // claim to have added a path that the filter then drops.
             }
          }
       }
 
       // Separate usable from unusable paths
       std::vector<std::string> good_paths, bad_paths;
+      std::vector<std::string> bad_reasons;  // parallel to bad_paths
 
       for (size_t i = 0; i < path_list.size(); i++) {
          bool has_critical_issues = false;
+         std::string reason;
+
+         // sys.path entries that are not installation prefixes (module directories such as
+         // /opt/nersc/pymon) have no bin/python*, and that is fine; see the comment on
+         // PythonDiscoveryResult::module_paths.  Only the bin/python* test is waived for them.
+         bool is_module_dir = check_python && python_discovery.module_paths.count(path_list[i]);
 
          // For python-prefix (Spindle parameter), check for Python installation issues
          if (check_python) {
             for (const auto& warning : analyses[i].warnings) {
+               if (is_module_dir && warning.find("No bin/python") != std::string::npos)
+                  continue;
                if (warning.find("No bin/python") != std::string::npos ||
                    warning.find("Path does not exist") != std::string::npos ||
                    warning.find("parent directory is not writable") != std::string::npos) {
                   has_critical_issues = true;
+                  reason = warning;
                   break;
                }
             }
@@ -1157,8 +1221,21 @@ static void generate_default_config(const ConfigMap& confmap,
 
          if (has_critical_issues) {
             bad_paths.push_back(path_list[i]);
+            bad_reasons.push_back(reason);
          } else {
             good_paths.push_back(path_list[i]);
+         }
+      }
+
+      // Report what discovery contributed, now that we know which paths survived.
+      if (config_id == confPythonPrefix) {
+         for (const auto& p : good_paths) {
+            if (discovered_in_list.count(p))
+               comments.push_back("NOTE: Added " + p + " from Python discovery");
+         }
+         for (size_t i = 0; i < bad_paths.size(); i++) {
+            if (discovered_in_list.count(bad_paths[i]))
+               comments.push_back("NOTE: Skipped " + bad_paths[i] + " from Python discovery: " + bad_reasons[i]);
          }
       }
 
