@@ -1513,6 +1513,22 @@ static void generate_default_config(const ConfigMap& confmap,
          }
       }
 
+      // A commpath containing a space fails at run time because of a bug in Spindle itself:
+      // the pipe transport (src/client/client_comlib/client_api_pipe.c) joins the two fifo names,
+      // which contain the commpath, into a space-separated string and reads them back with
+      // sscanf("%ms %ms ..."), so the name is split at the space, the read returns 2 instead of 4,
+      // the application crashes, and the front end exits 255 without a message.  cachepaths is not
+      // affected.  The path is kept, not dropped: it is a correct path that will work once Spindle
+      // is fixed, and dropping it would hide the problem rather than explain it.
+      if (config_id == confCommPaths) {
+         for (const auto& p : good_paths) {
+            if (p.find(' ') != std::string::npos)
+               comments.push_back("WARNING: Kept " + p + ", but a space in a commpaths entry makes Spindle fail "
+                                  "at run time (a known Spindle bug, not a problem with this path).  "
+                                  "Use a path without a space");
+         }
+      }
+
       // Use only good paths in output
       if (!good_paths.empty()) {
          std::string filtered;

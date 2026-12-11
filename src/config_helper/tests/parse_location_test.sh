@@ -105,4 +105,23 @@ COMM="$WORK/local/\${HOME}"
 run "$WORK/o9"
 kept "$COMM" "$WORK/o9"; [ $? -ne 0 ]; check '${VAR} is not accepted (Spindle does not understand it)' $?
 
+# A space in a COMMPATH makes Spindle itself fail at run time (exit 255 with no message): the pipe
+# transport writes the fifo names, which contain the commpath, into a space-separated string and
+# reads them back with sscanf("%ms %ms ..."), splitting the name at the space.  cachepaths is not
+# affected.  The path is correct, so it is kept, but it must be flagged and the cause named.
+# (Verified against real Spindle, Dec 2026; see CLAUDE.md.)  Remove these checks when Spindle is fixed.
+COMM="$WORK/local/with space"
+run "$WORK/o10"
+kept "$COMM" "$WORK/o10"; check "a commpath with a space is kept" $?
+grep -q "^# WARNING: Kept $WORK/local/with space, but a space in a commpaths entry makes Spindle fail" "$WORK/o10"
+check "...with a warning" $?
+grep -q 'known Spindle bug' "$WORK/o10"; check "...that says the bug is in Spindle" $?
+
+# The same path as a cachepaths entry works in Spindle, so there must be no warning.
+printf 'cachepaths = %s\n' "$WORK/local/with space" > "$WORK/home/.spindle/spindle.conf"
+env HOME="$WORK/home" TMPDIR="$WORK/local" SPINDLE_CONFIG_HELPER_MOUNTS="$WORK/mounts" \
+    $SPINDLE_TEST_LAUNCHER "$HELPER" > "$WORK/o11" 2>&1
+grep -q 'a space in a commpaths entry' "$WORK/o11"; [ $? -ne 0 ]
+check "a cachepaths entry with a space gets no such warning" $?
+
 exit $fail
