@@ -523,8 +523,14 @@ static std::string determine_best_path(const std::vector<MountPoint>& mounts,
 // If prefix_out is non-null, it receives sys.prefix (the first line printed).  The caller
 // needs it because the two kinds of entry are validated differently; see the comment on
 // PythonDiscoveryResult::module_paths.
+//
+// Only directories are accepted.  Spindle uses each python-prefix entry as a path prefix that
+// selects files to cache, so a regular file (a .zip or .egg on PYTHONPATH, say) is meaningless
+// there.  Entries that exist but are not directories are reported through skipped_out, if given,
+// so the caller can say so instead of dropping them silently.
 static bool query_python_paths(const std::string& python_cmd, std::set<std::string>& paths,
-                               std::string* prefix_out = nullptr)
+                               std::string* prefix_out = nullptr,
+                               std::vector<std::string>* skipped_out = nullptr)
 {
    std::string cmd = python_cmd + " -c \"import sys; print(sys.prefix); print('\\n'.join(sys.path))\" 2>/dev/null";
    FILE* fp = popen(cmd.c_str(), "r");
@@ -549,6 +555,12 @@ static bool query_python_paths(const std::string& python_cmd, std::set<std::stri
       if (strlen(line) > 0) {
          // Check if this looks like a valid path
          if (line[0] == '/' && access(line, F_OK) == 0) {
+            struct stat st;
+            if (stat(line, &st) != 0 || !S_ISDIR(st.st_mode)) {
+               if (skipped_out)
+                  skipped_out->push_back(line);
+               continue;
+            }
             paths.insert(line);
             found_any = true;
             if (is_prefix_line && prefix_out)
@@ -586,6 +598,10 @@ struct PythonDiscoveryResult {
    // So we remember which paths are module directories and exempt them from the bin/python*
    // test.  They still must exist (query_python_paths already checks that).
    std::set<std::string> module_paths;
+
+   // sys.path entries that exist but are not directories (zip/egg files).  Not usable as a
+   // prefix; reported to the user as notes rather than dropped silently.
+   std::vector<std::string> non_directories;
 };
 
 // Discover Python installations from system python and PYTHONHOME
@@ -646,7 +662,7 @@ static PythonDiscoveryResult discover_python_paths()
    if (found_system_python) {
       std::set<std::string> system_paths;
       std::string system_prefix;
-      if (query_python_paths(system_python, system_paths, &system_prefix)) {
+      if (query_python_paths(system_python, system_paths, &system_prefix, &result.non_directories)) {
          result.notes.push_back("Found system Python at " + system_python);
          if (!system_prefix.empty())
             install_prefixes.insert(system_prefix);
@@ -684,7 +700,7 @@ static PythonDiscoveryResult discover_python_paths()
          // Try to run it and get paths
          std::set<std::string> pythonhome_paths;
          std::string pythonhome_prefix;
-         if (query_python_paths(pythonhome_python, pythonhome_paths, &pythonhome_prefix)) {
+         if (query_python_paths(pythonhome_python, pythonhome_paths, &pythonhome_prefix, &result.non_directories)) {
             // Success! Add PYTHONHOME paths first (they take priority)
             if (!pythonhome_prefix.empty())
                install_prefixes.insert(pythonhome_prefix);
@@ -1186,6 +1202,12 @@ static void generate_default_config(const ConfigMap& confmap,
          }
          for (const auto& note : python_discovery.notes) {
             comments.push_back("NOTE: " + note);
+         }
+         // The same file can show up in more than one python's sys.path; say it once.
+         std::set<std::string> skipped_seen;
+         for (const auto& skipped : python_discovery.non_directories) {
+            if (skipped_seen.insert(skipped).second)
+               comments.push_back("NOTE: Skipped " + skipped + " from Python discovery: not a directory");
          }
 
          for (const auto& pypath : discovered_pythons) {

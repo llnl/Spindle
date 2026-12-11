@@ -63,4 +63,16 @@ env -u PYTHONPATH PYTHONHOME="$FAKE" $SPINDLE_TEST_LAUNCHER "$HELPER" > "$WORK/o
 in_list "$FAKE" "$(prefix_value "$WORK/out4")"; [ $? -ne 0 ]; check "PYTHONHOME without a python binary is not in python-prefix" $?
 grep -q "^# WARNING: PYTHONHOME is set to" "$WORK/out4"; check "PYTHONHOME without a python binary is warned about" $?
 
+# ---- 5. a regular file on sys.path (a .zip or .egg) is not a prefix ----------------------
+: > "$WORK/stuff.zip"
+ZIP="$WORK/stuff.zip"
+run_helper "$WORK/out5" PYTHONPATH="$ZIP"
+in_list "$ZIP" "$(prefix_value "$WORK/out5")"; [ $? -ne 0 ]; check "a file on PYTHONPATH is not in python-prefix" $?
+grep -q "^# NOTE: Skipped $ZIP from Python discovery: not a directory" "$WORK/out5"; check "a file on PYTHONPATH is reported as skipped" $?
+grep -q "^# NOTE: Added $ZIP" "$WORK/out5"; [ $? -ne 0 ]; check "a file on PYTHONPATH is not claimed as added" $?
+
+# ---- 6. the same file in PYTHONPATH twice is only reported once --------------------------
+run_helper "$WORK/out6" PYTHONPATH="$ZIP:$ZIP"
+[ "$(grep -c "Skipped $ZIP" "$WORK/out6")" -le 1 ]; check "a skipped file is reported once" $?
+
 exit $fail
