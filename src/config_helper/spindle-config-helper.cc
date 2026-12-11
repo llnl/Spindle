@@ -978,20 +978,23 @@ static void test_ssh_ring(int mpi_rank, int mpi_size, std::vector<std::string>& 
    std::string local_hostname = get_hostname_for_ssh();
 
    // Exchange hostnames among all ranks using MPI_Allgather
+   // These arrays grow with the number of ranks, so they live on the heap: as stack arrays
+   // (all_hosts is 256 bytes per rank, all_results about 800) they would pass an 8 MB stack limit
+   // at several thousand ranks.
    const int MAX_HOSTNAME_LEN = 256;
    char local_host[MAX_HOSTNAME_LEN];
-   char all_hosts[MAX_HOSTNAME_LEN * mpi_size];
+   std::vector<char> all_hosts((size_t)MAX_HOSTNAME_LEN * mpi_size);
 
    strncpy(local_host, local_hostname.c_str(), MAX_HOSTNAME_LEN - 1);
    local_host[MAX_HOSTNAME_LEN - 1] = '\0';
 
    MPI_Allgather(local_host, MAX_HOSTNAME_LEN, MPI_CHAR,
-                 all_hosts, MAX_HOSTNAME_LEN, MPI_CHAR,
+                 all_hosts.data(), MAX_HOSTNAME_LEN, MPI_CHAR,
                  MPI_COMM_WORLD);
 
    // Determine target: (rank + 1) % size
    int target_rank = (mpi_rank + 1) % mpi_size;
-   std::string target_hostname(&all_hosts[target_rank * MAX_HOSTNAME_LEN]);
+   std::string target_hostname(&all_hosts[(size_t)target_rank * MAX_HOSTNAME_LEN]);
 
    // Test SSH to target
    SSHTestResult result;
@@ -1008,9 +1011,11 @@ static void test_ssh_ring(int mpi_rank, int mpi_size, std::vector<std::string>& 
    result.error_msg[255] = '\0';
 
    // Gather all results to rank 0
-   SSHTestResult all_results[mpi_size];
+   // Only rank 0 receives anything, so only rank 0 needs the space (the receive buffer is
+   // ignored on the other ranks).
+   std::vector<SSHTestResult> all_results(mpi_rank == 0 ? (size_t)mpi_size : 0);
    MPI_Gather(&result, sizeof(SSHTestResult), MPI_BYTE,
-              all_results, sizeof(SSHTestResult), MPI_BYTE,
+              all_results.data(), sizeof(SSHTestResult), MPI_BYTE,
               0, MPI_COMM_WORLD);
 
    // Rank 0 processes and reports results
@@ -1029,7 +1034,7 @@ static void test_ssh_ring(int mpi_rank, int mpi_size, std::vector<std::string>& 
       // Count unique nodes from the hostname list
       std::set<std::string> unique_nodes;
       for (int i = 0; i < mpi_size; i++) {
-         std::string hostname(&all_hosts[i * MAX_HOSTNAME_LEN]);
+         std::string hostname(&all_hosts[(size_t)i * MAX_HOSTNAME_LEN]);
          if (!hostname.empty()) {
             unique_nodes.insert(hostname);
          }
@@ -1066,9 +1071,30 @@ static bool test_ssh_connectivity(const std::string& hostname, std::string& erro
       return false;
    }
 
-   // Build SSH command: ssh -o BatchMode=yes -o ConnectTimeout=10 <hostname> /bin/true
-   std::string cmd = "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no " +
-                     hostname + " /bin/true 2>&1";
+   // Build SSH command: ssh -o BatchMode=yes -o ConnectTimeout=10 -- '<hostname>' /bin/true
+   //
+   // The hostname was reported by another rank and is handed to a shell by popen(), so it is
+   // single-quoted (an embedded ' is written '\'' ) and follows "--" so that a name beginning
+   // with '-' cannot be taken for an ssh option.  Real hostnames never need this; it only
+   // means a corrupt or hostile name cannot run a command.
+   std::string quoted = "'";
+   for (char c : hostname) {
+      if (c == '\'')
+         quoted += "'\\''";
+      else
+         quoted += c;
+   }
+   quoted += "'";
+   //
+   // StrictHostKeyChecking=no keeps an unknown host from failing the test just because nobody has
+   // accepted its key yet (BatchMode cannot ask).  Left alone, that option also ADDS the key to
+   // the user's ~/.ssh/known_hosts, a side effect no diagnostic should have, so keys are sent to
+   // /dev/null instead.  ssh then announces "Permanently added ... to the list of known hosts" on
+   // every run, and that text would be mistaken for the failure reason below (we show the first
+   // 100 characters of ssh's output when we do not recognize the error), so LogLevel=ERROR
+   // silences it.
+   std::string cmd = "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no "
+                     "-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -- " + quoted + " /bin/true 2>&1";
 
    FILE* fp = popen(cmd.c_str(), "r");
    if (!fp) {
