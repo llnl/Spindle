@@ -794,9 +794,19 @@ static std::vector<std::string> deduplicate_paths(const std::vector<std::string>
    return result;
 }
 
-// Returns the first remote mount at or under prefix, or nullptr if there is none.
+// Returns the first remote mount that affects prefix, or nullptr if there is none.  Two cases:
+//   - prefix is itself on a remote filesystem (the mount covering it is remote).  This is the
+//     NFS-root case: a remote mount at "/" is neither at nor under "/var", so looking only
+//     downward would call /var node-local.
+//   - a remote filesystem is mounted at or below prefix.
+// Bind mounts are not considered (/proc/mounts does not distinguish them).
 static const MountPoint* find_remote_mount_under(const std::string& prefix, const std::vector<MountPoint>& mounts)
 {
+   const MountPoint* covering = find_mount_for_path(prefix, mounts);
+   if (covering && covering->is_remote) {
+      return covering;
+   }
+
    std::string prefix_slash = prefix;
    if (prefix != "/" && prefix_slash.back() != '/') {
       prefix_slash += "/";

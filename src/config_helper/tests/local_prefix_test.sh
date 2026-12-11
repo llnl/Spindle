@@ -68,4 +68,20 @@ in_list "/var/spool/remote" "$v5"; check "explicitly requested remote path is ke
 grep -q '^# WARNING: User-specified path /var/spool/remote/ is kept' "$WORK/out5"; check "explicitly requested remote path is warned about" $?
 in_list "/var" "$v5"; [ $? -ne 0 ]; check "default /var/ still omitted when the user adds a path" $?
 
+# ---- 6. NFS root: a remote "/" makes everything without a local mount of its own remote -----
+# find_remote_mount_under() only looked at mounts at or below a directory, so a remote mount at
+# "/" (which is neither) was never noticed and /var, /etc, ... were listed as node-local.
+cat > "$WORK/mounts_nfsroot" <<MOUNTS
+nfsserver:/root / nfs rw 0 0
+local-disk $WORK xfs rw 0 0
+MOUNTS
+env TMPDIR="$WORK" SPINDLE_CONFIG_HELPER_MOUNTS="$WORK/mounts_nfsroot" $SPINDLE_TEST_LAUNCHER "$HELPER" > "$WORK/out5" 2>&1
+grep -q '^local-prefix' "$WORK/out5" || { echo "SKIP: no local-prefix line with NFS-root table:"; head -12 "$WORK/out5"; exit 77; }
+val5=$(prefix_value "$WORK/out5")
+in_list "/var" "$val5"; [ $? -ne 0 ]; check "NFS root: /var is not listed as node-local" $?
+in_list "/usr" "$val5"; [ $? -ne 0 ]; check "NFS root: /usr is not listed as node-local" $?
+grep -q '^# NOTE: Not including default entry /var/.*remote nfs filesystem is mounted at /' "$WORK/out5"
+check "NFS root: the omission is explained, naming the mount at /" $?
+in_list "/proc" "$val5"; check "NFS root: kernel filesystems (/proc) are still listed" $?
+
 exit $fail
