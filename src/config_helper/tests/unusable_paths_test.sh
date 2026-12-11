@@ -4,7 +4,8 @@
 # Bug: in the generic path loop only a few warnings (remote filesystem, unwritable parent of a
 # missing path) were treated as critical.  Every other warning let the path through unchanged
 # and unremarked, so the tool wrote out values Spindle then fails on:
-#     commpaths = ""                 (quotes survive the parser; expands to an empty word)
+#     commpaths = ""                 (Spindle does not treat quotes specially, so this is a literal
+#                                     two-character RELATIVE path; Spindle exits 255 on it)
 #     cachepaths = $UNSET_VARIABLE   (the helper is run where Spindle runs, so it is unset there too)
 #     commpaths = <existing directory the user cannot write to>
 # A writable path under no known mount is kept (we have no evidence against it) but warned about.
@@ -49,7 +50,7 @@ commpaths = ""
 CONF
 grep -q '^commpaths' "$WORK/out1" || { echo "SKIP: no commpaths line (helper stopped early):"; head -12 "$WORK/out1"; exit 77; }
 grep -q '^commpaths = ""' "$WORK/out1"; [ $? -ne 0 ]; check 'commpaths = "" is not written to the output' $?
-grep -q '^# WARNING: Left out "": Variable expands to empty string' "$WORK/out1"
+grep -q '^# WARNING: Left out "": Path is not absolute' "$WORK/out1"
 check 'commpaths = "" is reported, with the reason' $?
 [ -n "$(value_of "$WORK/out1" commpaths)" ]; check 'commpaths still gets a usable value (the fallback)' $?
 

@@ -16,6 +16,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 
 #include "config.h"
 #include "config_mgr.h"
+#include "parseloc.h"
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -28,7 +29,6 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include <sys/statvfs.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <wordexp.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <time.h>
@@ -220,42 +220,78 @@ struct ExpandedPath {
    ExpandResult result;
 };
 
+// Expand a path the way SPINDLE will, by calling Spindle's own parse_location_noerr()
+// (src/utils/parseloc.c) instead of re-implementing its rules.
+//
+// Why not wordexp(), which this used to call: wordexp() applies SHELL rules, Spindle applies its
+// own, and the two disagree.  Spindle expands only $NAME (letters and '_'; a digit ends the
+// name), treats a backslash as an escape, gives $NUMBER (the session id) a meaning of its own,
+// does not expand '~' or ${...}, and keeps spaces.  Found in review (Dec 2026): with NUMBER unset
+// the helper dropped "$DIR/x.$NUMBER" ("Variable is not set") though Spindle accepts it; '~/x'
+// was analyzed as the home directory though Spindle would use a literal '~'; and "a b" was
+// analyzed as "a".  A helper that judges a different string than Spindle will use can bless or
+// reject the wrong paths.  Spindle's own parser also handles commpaths, cachepaths and the
+// prefix lists, so one call covers every option.
+//
+// parse_location_noerr() returns "" for an undefined variable, which cannot be told from an
+// empty result.  So the variables are checked first, with the same tokenizing rule as
+// parse_location() (see IS_ENVVAR_CHAR there), to report the cause.
+//
+// $NUMBER is expanded with a placeholder session number (0): the real one does not exist until
+// Spindle runs, and only the directory the user named matters here (Spindle appends
+// "/spindle.$NUMBER" itself).
+static bool is_envvar_char(char c)
+{
+   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+static ExpandResult check_variables(const std::string& path)
+{
+   bool escaped = false;
+   for (size_t i = 0; i < path.size(); i++) {
+      char c = path[i];
+      if (escaped) { escaped = false; continue; }
+      if (c == '\\') { escaped = true; continue; }
+      if (c != '$') continue;
+
+      size_t j = i + 1;
+      while (j < path.size() && is_envvar_char(path[j])) j++;
+      std::string name = path.substr(i + 1, j - i - 1);
+      if (name.empty())
+         return EXPAND_ERROR;                  // a '$' with no name; Spindle fails on it too
+      if (name != "NUMBER" && !getenv(name.c_str()))
+         return EXPAND_UNDEFINED_VAR;
+      i = j - 1;
+   }
+   return EXPAND_OK;
+}
+
 static ExpandedPath expand_path(const std::string& path)
 {
    ExpandedPath ep;
 
    if (path.empty()) {
-      ep.expanded = path;
       ep.result = EXPAND_EMPTY;
       return ep;
    }
 
-   // Use wordexp for shell expansion (handles $VAR, ~, etc.)
-   wordexp_t exp_result;
-   int ret = wordexp(path.c_str(), &exp_result, WRDE_NOCMD | WRDE_UNDEF);
-
-   if (ret == WRDE_BADVAL) {
-      // Undefined variable
-      ep.expanded = "";
-      ep.result = EXPAND_UNDEFINED_VAR;
-      return ep;
-   } else if (ret != 0) {
-      // Other expansion error
-      ep.expanded = "";
-      ep.result = EXPAND_ERROR;
+   ExpandResult vars = check_variables(path);
+   if (vars != EXPAND_OK) {
+      ep.result = vars;
       return ep;
    }
 
-   if (exp_result.we_wordc > 0 && exp_result.we_wordv[0] && exp_result.we_wordv[0][0] != '\0') {
-      ep.expanded = exp_result.we_wordv[0];
-      ep.result = EXPAND_OK;
-   } else {
-      // Empty expansion
-      ep.expanded = "";
-      ep.result = EXPAND_EMPTY;
+   std::vector<char> buf(path.begin(), path.end());
+   buf.push_back('\0');
+   char *expanded = parse_location_noerr(buf.data(), 0);
+   if (!expanded) {
+      ep.result = EXPAND_ERROR;                // e.g. too long
+      return ep;
    }
 
-   wordfree(&exp_result);
+   ep.expanded = expanded;
+   free(expanded);
+   ep.result = ep.expanded.empty() ? EXPAND_EMPTY : EXPAND_OK;
    return ep;
 }
 
@@ -403,6 +439,23 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       return analysis;
    } else if (ep.result == EXPAND_ERROR) {
       analysis.warnings.push_back("Cannot expand path");
+      return analysis;
+   }
+
+   // Spindle does not expand '~' (see expand_path()), so "~/x" would be a directory literally
+   // named "~" relative to wherever Spindle runs, which does not exist: Spindle's realize()
+   // (src/utils/parseloc.c) needs the first component of a relative path to exist already.
+   // Leave such a path out and say why, instead of analyzing the home directory it resembles.
+   if (path[0] == '~') {
+      analysis.warnings.push_back("Path begins with '~', which Spindle does not expand");
+      return analysis;
+   }
+
+   // A relative path is resolved against the directory Spindle happens to be started in, which
+   // the helper cannot know, and Spindle rejects one whose first component does not exist there
+   // (realize(), as above; this includes a literal "" left by commpaths = ""). Require absolute.
+   if (analysis.expanded[0] != '/') {
+      analysis.warnings.push_back("Path is not absolute");
       return analysis;
    }
 
@@ -1354,7 +1407,9 @@ static void generate_default_config(const ConfigMap& confmap,
             if (warning == "Variable is not set" ||
                 warning == "Variable expands to empty string" ||
                 warning == "Cannot expand path" ||
-                warning == "Path is empty") {
+                warning == "Path is empty" ||
+                warning == "Path is not absolute" ||
+                warning == "Path begins with '~', which Spindle does not expand") {
                has_critical_issues = true;
                reason = warning;
                break;
