@@ -108,7 +108,11 @@ static uint64_t get_available_gb(const std::string& path)
 static std::vector<MountPoint> parse_mounts()
 {
    std::vector<MountPoint> mounts;
-   std::ifstream mounts_file("/proc/mounts");
+   // SPINDLE_CONFIG_HELPER_MOUNTS substitutes another file for /proc/mounts.  It exists so the
+   // tests can describe remote mounts that the machine running them does not have; it is not
+   // meant for users.
+   const char *mounts_override = getenv("SPINDLE_CONFIG_HELPER_MOUNTS");
+   std::ifstream mounts_file((mounts_override && *mounts_override) ? mounts_override : "/proc/mounts");
    std::string line;
    std::set<std::string> seen_paths;
 
@@ -796,9 +800,9 @@ static std::vector<std::string> discover_python_prefixes()
    return deduplicate_paths(result.paths);
 }
 
-static bool has_remote_mount_under(const std::string& prefix, const std::vector<MountPoint>& mounts)
+// Returns the first remote mount at or under prefix, or nullptr if there is none.
+static const MountPoint* find_remote_mount_under(const std::string& prefix, const std::vector<MountPoint>& mounts)
 {
-   // Check if any remote mount exists under this prefix
    std::string prefix_slash = prefix;
    if (prefix != "/" && prefix_slash.back() != '/') {
       prefix_slash += "/";
@@ -809,10 +813,32 @@ static bool has_remote_mount_under(const std::string& prefix, const std::vector<
 
       // Check if this remote mount is under prefix
       if (mp.path == prefix || mp.path.find(prefix_slash) == 0) {
-         return true;
+         return &mp;
       }
    }
-   return false;
+   return nullptr;
+}
+
+static bool has_remote_mount_under(const std::string& prefix, const std::vector<MountPoint>& mounts)
+{
+   return find_remote_mount_under(prefix, mounts) != nullptr;
+}
+
+// Split a colon-separated path list into a set, dropping empty entries and one trailing '/'
+// from each so that "/var/" and "/var" compare equal.
+static std::set<std::string> split_path_list(const std::string& list)
+{
+   std::set<std::string> result;
+   size_t pos = 0;
+   while (pos < list.length()) {
+      size_t end = list.find(':', pos);
+      if (end == std::string::npos) end = list.length();
+      std::string path = list.substr(pos, end - pos);
+      if (!path.empty() && path.back() == '/') path.pop_back();
+      if (!path.empty()) result.insert(path);
+      pos = end + 1;
+   }
+   return result;
 }
 
 static std::vector<std::string> generate_localprefix(const std::vector<MountPoint>& mounts)
@@ -1306,42 +1332,62 @@ static void generate_default_config(const ConfigMap& confmap,
       std::vector<std::string> generated_locals = generate_localprefix(mounts);
       std::vector<std::string> comments;
 
-      // Check if user specified additional paths (beyond defaults)
-      std::string user_value = localprefix_result.second;
-      std::set<std::string> user_paths;
+      // What we are given is the MERGED value: Spindle's compiled-in default list plus whatever
+      // spindle.conf (system or user) added.  The two cannot be told apart by looking at the
+      // merged string, so compare against the compiled-in default.
+      //
+      // Why this matters (bug seen on Perlmutter, Dec 2026): the code used to treat every entry
+      // that generate_localprefix() had not produced as "user added".  The default "/var/" is
+      // deliberately not generated when a remote filesystem is mounted under /var, and the
+      // default "$TMPDIR" is never a top-level directory name, so both were reported as
+      // "User-specified path has remote mounts underneath: /var" / "User added: $TMPDIR" even
+      // though the user had specified neither, and /var/ was then written to the output anyway,
+      // directly after the helper had said it was unsafe.
+      std::set<std::string> configured_paths = split_path_list(localprefix_result.second);
 
-      // Parse user's colon-separated list
-      size_t pos = 0;
-      while (pos < user_value.length()) {
-         size_t end = user_value.find(':', pos);
-         if (end == std::string::npos) end = user_value.length();
-
-         std::string path = user_value.substr(pos, end - pos);
-         // Strip trailing slash for comparison
-         if (!path.empty() && path.back() == '/') path.pop_back();
-         if (!path.empty()) user_paths.insert(path);
-
-         pos = end + 1;
+      std::set<std::string> default_paths;
+      {
+         auto opt = getOptionsByID().find(confLocalPrefix);
+         if (opt != getOptionsByID().end() && opt->second.default_value)
+            default_paths = split_path_list(opt->second.default_value);
       }
 
-      // Add generated paths to user paths
-      std::set<std::string> all_paths(user_paths);
+      // Start from the generated list, which is already known to be free of remote mounts.
+      std::set<std::string> all_paths;
       for (const auto& gpath : generated_locals) {
          all_paths.insert(gpath);
       }
 
-      // Validate user additions
-      for (const auto& upath : user_paths) {
-         // Check if this was NOT auto-generated (meaning user added it)
-         bool was_generated = (std::find(generated_locals.begin(), generated_locals.end(), upath) != generated_locals.end());
-         if (!was_generated) {
-            // User added this - validate it
-            if (has_remote_mount_under(upath, mounts)) {
-               comments.push_back("WARNING: User-specified path has remote mounts underneath: " + upath);
-            } else {
-               comments.push_back("NOTE: User added: " + upath);
-            }
+      for (const auto& cpath : configured_paths) {
+         if (std::find(generated_locals.begin(), generated_locals.end(), cpath) != generated_locals.end()) {
+            continue;   // already included, and already validated
          }
+
+         bool is_default = default_paths.count(cpath) > 0;
+
+         // Check the real location: the entry may use a variable such as $TMPDIR, and the
+         // mount table holds resolved paths.  If it cannot be expanded, check it as written.
+         ExpandedPath ep = expand_path(cpath);
+         std::string where = (ep.result == EXPAND_OK) ? resolve_real_path(ep.expanded) : cpath;
+         const MountPoint *remote = find_remote_mount_under(where, mounts);
+
+         if (remote && is_default) {
+            // Not the user's doing, and unsafe: leave it out, and say so.
+            comments.push_back("NOTE: Not including default entry " + cpath + "/: a remote " +
+                               remote->fstype + " filesystem is mounted at " + remote->path +
+                               ", and local-prefix is for node-local directories");
+            continue;
+         }
+
+         all_paths.insert(cpath);
+         if (remote) {
+            // The user asked for it explicitly, so keep it, but make the risk visible.
+            comments.push_back("WARNING: User-specified path " + cpath + "/ is kept, but a remote " +
+                               remote->fstype + " filesystem is mounted at " + remote->path);
+         } else if (!is_default) {
+            comments.push_back("NOTE: User added: " + cpath);
+         }
+         // Default entries that are fine need no comment.
       }
 
       // Build output with trailing slashes
