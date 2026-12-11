@@ -102,4 +102,30 @@ CONF
 in_list "$WORK/unmounted" "$(value_of "$WORK/out6" commpaths)"; check "a path under only / is kept" $?
 grep -q 'filesystem type is unknown' "$WORK/out6"; [ $? -ne 0 ]; check 'a path under only / is not called unknown' $?
 
+# ---- 7. paths under /dev/shm are ordinary paths, not "kernel filesystem" ------------------
+# is_kernel_filesystem() excluded only the exact string /dev/shm, so /dev/shm/anything matched
+# "/dev/" and was accepted unchecked (even if missing or unwritable) and described as a kernel
+# filesystem.  /proc/... is the control: it really is exempt from the checks.
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+   cat > "$WORK/mounts" <<MOUNTS
+rootfs / rootfs rw 0 0
+local-disk $WORK/local xfs rw 0 0
+tmpfs /dev/shm tmpfs rw 0 0
+MOUNTS
+   run "$WORK/out7" <<CONF
+commpaths = /dev/shm/spindle-config-test-does-not-exist-$$
+CONF
+   grep -q '^# commpaths: Kernel filesystem' "$WORK/out7"; [ $? -ne 0 ]
+   check "a path under /dev/shm is not described as a kernel filesystem" $?
+   grep -q '^# commpaths: Local tmpfs filesystem' "$WORK/out7"
+   check "a path under /dev/shm is described as the tmpfs it is on" $?
+   run "$WORK/out7b" <<CONF
+commpaths = /proc/self
+CONF
+   grep -q '^# commpaths: Kernel filesystem' "$WORK/out7b"
+   check "control: a path under /proc is still a kernel filesystem" $?
+else
+   echo "skip - /dev/shm checks (no writable /dev/shm here)"
+fi
+
 exit $fail

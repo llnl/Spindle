@@ -64,14 +64,22 @@ static bool is_remote_filesystem(const std::string& fstype)
    return false;
 }
 
+// Is path in /proc, /sys or /dev (other than /dev/shm)?  Such paths are not real storage, so
+// analyze_path() accepts them without the existence, writability and mount checks.
+//
+// /dev/shm is the exception: it is an ordinary tmpfs, a common commpath, and everything BELOW it
+// must be checked like any other path.  (Bug seen in review, Dec 2026: only the exact string
+// "/dev/shm" was excluded, so "/dev/shm/anything" matched "/dev/" and was waved through as a
+// kernel filesystem, even when it was missing or unwritable.)
 static bool is_kernel_filesystem(const std::string& path)
 {
-   // Hardcode known kernel filesystem paths
-   // Note: /dev/shm is NOT a kernel filesystem, it's tmpfs
+   if (path == "/dev/shm" || path.find("/dev/shm/") == 0)
+      return false;
+
    return path == "/proc" || path == "/sys" ||
           (path.find("/proc/") == 0) ||
           (path.find("/sys/") == 0) ||
-          (path == "/dev" || (path.find("/dev/") == 0 && path != "/dev/shm"));
+          (path == "/dev" || path.find("/dev/") == 0);
 }
 
 static bool should_ignore_mount(const std::string& path, const std::string& fstype)
