@@ -3,11 +3,13 @@
 # Usage:
 #   ./run_startup_fault_tests.sh [--launcher=serial|flux|slurm|slurm-plugin]
 #                                [--nodes=N] [--cases=LIST] [--session]
+#                                [--flux-plugin]
 #
 #   --launcher:   specify launcher to use (default TEST_RESOURCE_MANAGER)
 #   --nodes=N:    run on N nodes (required for launchers other than serial)
 #   --cases=list: list of tests to run (default all)
 #   --session:    run session tests instead of standard tests (requires flux)
+#   --flux-plugin: run Flux plugin fault tests instead of standard tests (requires flux)
 #
 # Injects startup faults into the Spindle servers and checks that startup
 # ends with a nonzero status within a deadline instead of hanging, and that
@@ -19,6 +21,7 @@ LAUNCHER="TEST_RESOURCE_MANAGER"
 NODES=""
 CASES=""
 SESSION=0
+PLUGIN=0
 SPINDLE="${SPINDLE:-SPINDLE_EXEC}"
 SPINDLE_RC="${SPINDLE_RC:-SPINDLE_RC_PATH}"
 TESTDIR="${TESTDIR:-TEST_RUN_DIR}"
@@ -56,6 +59,7 @@ fail() { echo "FAIL: $1"; FAILED=$((FAILED + 1)); }
 #   @MID_HOST@:  the hostname of node @MID@
 #   @LAST@:      the last rank
 #   @LAST_HOST@: the hostname of the last node
+#   @FIRST_HOST@: the hostname of rank 0's node
 #   @HALF@:      half the time limit
 CASES_TABLE=(
 # name              ; environment variables                                                                         ; expected result ; expected message
@@ -69,6 +73,22 @@ CASES_TABLE=(
  'stall-rank-ready  ; SPINDLE_TEST_BE_STALL=@LAST@ SPINDLE_TEST_BE_FAULT_PHASE=ready                                ; failure ; did not report ready'
 )
 
+# Cases for --flux-plugin: test for faults in the Flux plugin
+FLUX_CASES_TABLE=(
+# name               ; environment variables                                                                                              ; expected result ; expected message
+ 'baseline           ;                                                                                                                    ; success ;'
+ 'kvs-delay-init     ; SPINDLE_TEST_FLUX_STALL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@ SPINDLE_TEST_FLUX_STALL_SECS=@HALF@           ; success ;'
+ 'kvs-delay-task     ; SPINDLE_TEST_FLUX_STALL=kvs-task SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@ SPINDLE_TEST_FLUX_STALL_SECS=@HALF@           ; success ;'
+ 'event-delay-first  ; SPINDLE_TEST_FLUX_STALL=event SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@ SPINDLE_TEST_FLUX_STALL_SECS=@HALF@             ; success ;'
+ 'kvs-fail-init      ; SPINDLE_TEST_FLUX_FAIL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                                ; failure ; Could not get bootstrap args from flux'
+ 'open-fail          ; SPINDLE_TEST_FLUX_FAIL=open SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                                    ; failure ; Could not get bootstrap args from flux'
+ 'kvs-stall-init     ; SPINDLE_TEST_FLUX_STALL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ;'
+ 'kvs-stall-init-all ; SPINDLE_TEST_FLUX_STALL=kvs-init                                                                                   ; failure ;'
+ 'kvs-stall-task     ; SPINDLE_TEST_FLUX_STALL=kvs-task SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ;'
+ 'event-drop-first   ; SPINDLE_TEST_FLUX_FAIL=event SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@                                                  ; failure ;'
+ 'baseline-end       ;                                                                                                                    ; success ;'
+)
+
 trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; echo "${s%"${s##*[![:space:]]}"}"; }
 
 parse_args() {
@@ -78,6 +98,7 @@ parse_args() {
          --nodes=*)    NODES="${a#*=}" ;;
          --cases=*)    CASES="${a#*=}" ;;
          --session)    SESSION=1 ;;
+         --flux-plugin) PLUGIN=1 ;;
          --help|-h)    sed -n '3,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
          *) die "unknown argument '$a'" ;;
       esac
@@ -91,6 +112,12 @@ parse_args() {
    esac
    if (( SESSION )) && [ "$LAUNCHER" != flux ]; then
       die "--session requires --launcher=flux"
+   fi
+   if (( PLUGIN )) && [ "$LAUNCHER" != flux ]; then
+      die "--flux-plugin requires --launcher=flux"
+   fi
+   if (( PLUGIN )) && (( SESSION )); then
+      die "--flux-plugin and --session cannot be combined"
    fi
 }
 
@@ -214,6 +241,7 @@ substitute() {
    s="${s//@HALF@/$((TIMELIMIT / 2))}"
    s="${s//@LAST_HOST@/$LAST_HOST}"
    s="${s//@MID_HOST@/$MID_HOST}"
+   s="${s//@FIRST_HOST@/$FIRST_HOST}"
    echo "$s"
 }
 
@@ -234,6 +262,27 @@ check_leftovers() {
    return 1
 }
 
+# Clean flux environment after a failure to ensure that nothing
+# is left running and the Spindle KVS namespace is removed
+cleanup_after_hang() {
+   local log="$1" deadline
+   [ "$LAUNCHER" = flux ] || return 0
+   flux jobs -a -n >"$log.jobs" 2>&1
+   flux job eventlog "$(flux job last 2>/dev/null)" >"$log.eventlog" 2>&1
+   pkill -9 -x spindle
+   flux cancel --all >/dev/null 2>&1
+   deadline=$((SECONDS + 60))
+   while [ -n "$(flux jobs -no '{id}')" ]; do
+      [ $SECONDS -lt $deadline ] || die "jobs still active after cancelling a hung case"
+      sleep 2
+   done
+   on_all_nodes 'pkill -9 -x spindle_be; pkill -9 -f "[s]pindle_bootstrap"; true' >/dev/null 2>&1
+   if session_published; then
+      flux kvs namespace remove spindle
+      wait_for_session_removal
+   fi
+}
+
 run_case() {
    local name="$1" envs="$2" expect="$3" message="$4" out rc start elapsed
    local check_error=1 check_message=0
@@ -245,11 +294,13 @@ run_case() {
    read -ra case_env <<< "$envs"
    out="$SCRATCH/$name.log"
    start=$SECONDS
-   timeout -k 10 "$BOUND" env SPINDLE_TEST_BE_STALL_SECS="$BOUND" "${case_env[@]}" "${CMD[@]}" >"$out" 2>&1
+   timeout -k 10 "$BOUND" env SPINDLE_TEST_BE_STALL_SECS="$BOUND" \
+      SPINDLE_TEST_FLUX_STALL_SECS="$BOUND" "${case_env[@]}" "${CMD[@]}" >"$out" 2>&1
    rc=$?
    elapsed=$((SECONDS - start))
    if hung $rc; then
       fail "$name: hung (killed after ${BOUND}s, log $out)"
+      cleanup_after_hang "$out"
    elif [ "$expect" = success ]; then
       if [ $rc -eq 0 ]; then
          pass "$name (${elapsed}s)"
@@ -271,15 +322,17 @@ run_case() {
    fi
 }
 
-# A session whose server on the last node exits before listening must fail to start
-session_exit_host_early() {
-   local name=session-exit-host-early out rc sid
+# A session started with a fault injected must fail to start:
+# session_start_fault NAME VAR=VALUE...
+session_start_fault() {
+   local name=$1 out rc sid
+   shift
    out="$SCRATCH/$name.log"
-   SPINDLE_TEST_BE_EXIT_HOSTS="$LAST_HOST" \
-      timeout -k 10 "$BOUND" "$SPINDLE" --start-session >"$out" 2>"$out.err"
+   timeout -k 10 "$BOUND" env "$@" "$SPINDLE" --start-session >"$out" 2>"$out.err"
    rc=$?
    if hung $rc; then
       fail "$name: --start-session hung (log $out.err)"
+      cleanup_after_hang "$out"
    elif [ $rc -eq 0 ]; then
       sid=$(head -n 1 "$out")
       end_session "$sid"
@@ -320,13 +373,27 @@ session_job() {
    fi
 }
 
+# Run the selected cases of a table: run_table ENTRY...
+run_table() {
+   local entry name envs expect message
+   for entry in "$@"; do
+      IFS=';' read -r name envs expect message <<< "$entry"
+      name=$(trim "$name"); envs=$(trim "$envs"); expect=$(trim "$expect"); message=$(trim "$message")
+      selected "$name" || continue
+      run_case "$name" "$(substitute "$envs")" "$expect" "$(substitute "$message")"
+   done
+}
+
 parse_args "$@"
+# A failure in the plugin is reported by the Flux shell
+(( PLUGIN )) && STARTUP_ERROR_RE='FATAL: spindle: [^[:space:]]'
 set_time_bounds
 set_launch_cmd
 MID=$((NODES / 2))
 LAST=$((NODES - 1))
 mapfile -t HOSTS < <(hosts_by_rank)
 [ "${#HOSTS[@]}" -eq "$NODES" ] || die "could not determine the allocation's hostnames"
+FIRST_HOST="${HOSTS[0]}"
 MID_HOST="${HOSTS[MID]}"
 LAST_HOST="${HOSTS[LAST]}"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/startup_fault.XXXXXX") || die "can't create scratch dir"
@@ -334,19 +401,26 @@ cd "$TESTDIR" || die "can't cd to $TESTDIR"
 export COBO_CONNECT_TIMELIMIT="$TIMELIMIT" SPINDLE_READY_TIMELIMIT="$READY_WAIT"
 
 if (( SESSION )); then
-   selected session-exit-host-early && session_exit_host_early
+   # The server on the last node exits before listening
+   selected session-exit-host-early &&
+      session_start_fault session-exit-host-early SPINDLE_TEST_BE_EXIT_HOSTS="$LAST_HOST"
    # Client died after creating both FIFOs: the server's open of -0 gets ENXIO
    selected session-stale-fifo && session_job session-stale-fifo stale_fifos 999999 0 1
    selected session-stale-fifo1 && session_job session-stale-fifo1 stale_fifos 999998 1
    # Startup time limit should not kill a functional but idle session
    selected session-idle && session_job session-idle sleep $((TIMELIMIT + 10))
+elif (( PLUGIN )); then
+   # The session cases run first so that the table's last case checks cleanup after all of them
+   selected session-kvs-put-fail &&
+      session_start_fault session-kvs-put-fail SPINDLE_TEST_FLUX_FAIL=kvs-put
+   selected session-open-fail &&
+      session_start_fault session-open-fail SPINDLE_TEST_FLUX_FAIL=open
+   selected session-kvs-put-stall &&
+      session_start_fault session-kvs-put-stall SPINDLE_TEST_FLUX_STALL=kvs-put \
+         SPINDLE_TEST_FLUX_STALL_SECS="$BOUND"
+   run_table "${FLUX_CASES_TABLE[@]}"
 else
-   for entry in "${CASES_TABLE[@]}"; do
-      IFS=';' read -r name envs expect message <<< "$entry"
-      name=$(trim "$name"); envs=$(trim "$envs"); expect=$(trim "$expect"); message=$(trim "$message")
-      selected "$name" || continue
-      run_case "$name" "$(substitute "$envs")" "$expect" "$(substitute "$message")"
-   done
+   run_table "${CASES_TABLE[@]}"
 fi
 
 echo "$PASSED passed, $FAILED failed"
