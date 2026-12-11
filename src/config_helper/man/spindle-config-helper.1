@@ -209,19 +209,31 @@ rather than
 since they were not requested.
 .PP
 Every entry that passes is written to the output, in the order given.
-A single comment above the setting describes only the
-.I first
-entry that was written, for example
-.BR "Local xfs filesystem, 900GB available" .
-Later entries are not described, even if they are on different filesystems.
-For a first entry in
+Comments above the setting describe the filesystems the written entries are on.
+If they are all on one filesystem there is one line, for example
+.BR "# commpaths: Local xfs filesystem, 900GB available" .
+If they are on several, there is one line per filesystem, naming its entries:
+.PP
+.RS
+.nf
+# commpaths: /dev/shm/x: Local tmpfs filesystem, 251GB available
+# commpaths: /tmp, /var/tmp: Local xfs filesystem, 900GB available
+.fi
+.RE
+.PP
+Lines appear in the order each filesystem is first met, and entries on the same filesystem share a line
+even if other entries lie between them.
+An entry whose filesystem could not be identified has no line of its own; it carries the
+.B Kept ... filesystem type is unknown
+warning instead.
+An entry in
 .IR /proc ,
 .I /sys
 or
 .I /dev
 (but not
 .IR /dev/shm ,
-see below) it says
+see below) is described as
 .BR "Kernel filesystem" .
 .SS python-prefix
 A colon-separated list of directories Spindle treats as Python installations;

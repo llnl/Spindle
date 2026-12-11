@@ -11,7 +11,8 @@
 #   * a path from spindle.conf that is left out gets a WARNING naming the path and the reason;
 #   * a compiled-in default that is left out gets only a NOTE (it was never asked for, and
 #     warning on every run would be noise);
-#   * the filesystem description of the first kept path is still printed.
+#   * the filesystem description of the kept path(s) is still printed (see fs_description_test.sh
+#     for how a list spanning several filesystems is described).
 #
 # A mount table is substituted (SPINDLE_CONFIG_HELPER_MOUNTS) so the test does not depend on
 # what the machine running it has mounted.

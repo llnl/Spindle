@@ -424,9 +424,9 @@ man_MANS = man/spindle-config-helper.1
 
 # Regression test for the python-prefix output.  Runs the freshly built helper as a
 # singleton (no MPI launcher); set SPINDLE_TEST_LAUNCHER if the MPI build needs one.
-TESTS = tests/python_prefix_test.sh tests/local_prefix_test.sh tests/dropped_paths_test.sh tests/unusable_paths_test.sh tests/symlink_paths_test.sh tests/mount_table_test.sh tests/parse_location_test.sh
+TESTS = tests/python_prefix_test.sh tests/local_prefix_test.sh tests/dropped_paths_test.sh tests/unusable_paths_test.sh tests/symlink_paths_test.sh tests/mount_table_test.sh tests/parse_location_test.sh tests/fs_description_test.sh
 AM_TESTS_ENVIRONMENT = HELPER=$(abs_builddir)/spindle-config-helper; export HELPER;
-EXTRA_DIST = tests/python_prefix_test.sh tests/local_prefix_test.sh tests/dropped_paths_test.sh tests/unusable_paths_test.sh tests/symlink_paths_test.sh tests/mount_table_test.sh tests/parse_location_test.sh
+EXTRA_DIST = tests/python_prefix_test.sh tests/local_prefix_test.sh tests/dropped_paths_test.sh tests/unusable_paths_test.sh tests/symlink_paths_test.sh tests/mount_table_test.sh tests/parse_location_test.sh tests/fs_description_test.sh
 all: all-am
 
 .SUFFIXES:

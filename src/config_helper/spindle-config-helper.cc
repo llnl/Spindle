@@ -1359,7 +1359,8 @@ static void generate_default_config(const ConfigMap& confmap,
    //      rest) and on every good entry that is kept with a doubt;
    //   4. fall back to the recommended TMPDIR-based path if nothing good is left (commpaths and
    //      cachepaths only);
-   //   5. print the good entries, preceded by one comment describing the first one's filesystem.
+   //   5. print the good entries, preceded by a comment describing their filesystem (one line if
+   //      they share one, otherwise one line per filesystem naming its entries).
    // The value written is always only the good entries; the comments carry everything dropped.
    auto output_path_option = [&](SpindleConfigID config_id, const char* name,
                                   bool check_python = false) {
@@ -1605,20 +1606,64 @@ static void generate_default_config(const ConfigMap& confmap,
          }
       }
 
-      // Describe the filesystem of the first path we kept.  This used to be suppressed whenever
-      // any path had been dropped, which left the user with neither the description nor a
-      // reason; now that dropped paths are explained there is no need to hide it.
+      // Describe the filesystem(s) the kept paths are on.
       //
-      // Known limitation: ONLY the first entry is described, though a list can span several
-      // filesystems, and the comment reads as if it covered the whole setting.  Nothing records why
-      // [0] was chosen (it dates from the first version).  Planned: one line per distinct filesystem.
+      // Entries are grouped by the mount they are on.  When every kept entry is on the SAME
+      // filesystem, one line covers the whole setting (this is the usual case, one $TMPDIR, and
+      // its wording is unchanged from earlier versions):
+      //     # commpaths: Local xfs filesystem, 900GB available
+      // When the list spans several filesystems, each gets its own line naming the entries on it,
+      // in the order the entries appear:
+      //     # commpaths: /dev/shm/x: Local tmpfs filesystem, 251GB available
+      //     # commpaths: /tmp, /var/tmp: Local xfs filesystem, 900GB available
+      // (Before this, ONLY the first entry was described, and the line read as if it covered the
+      // whole setting.  Nothing recorded why; it dated from the first version.)
+      //
+      // An entry whose filesystem is unknown has no line of its own: it already carries a
+      // "Kept ..., but its filesystem type is unknown" warning.  python-prefix entries have no
+      // mount lookup, so only a kernel-filesystem path can produce a line there.
       if (!good_paths.empty()) {
-         PathAnalysis first = analyze_path(good_paths[0], mounts, check_python);
-         if (first.mount && !first.mount->is_remote) {
-            comments.push_back(std::string(name) + ": Local " + first.mount->fstype +
-                             " filesystem, " + std::to_string(first.mount->avail_gb) + "GB available");
-         } else if (is_kernel_filesystem(first.resolved)) {
-            comments.push_back(std::string(name) + ": Kernel filesystem");
+         struct FsGroup {
+            const MountPoint *mount;     // set for a local filesystem
+            bool kernel;                 // set for /proc, /sys, /dev
+            std::vector<std::string> paths;
+         };
+         std::vector<FsGroup> groups;
+         for (const auto& p : good_paths) {
+            PathAnalysis a = analyze_path(p, mounts, check_python);
+            const MountPoint *m = (a.mount && !a.mount->is_remote) ? a.mount : nullptr;
+            bool kernel = !m && is_kernel_filesystem(a.resolved);
+            FsGroup *g = nullptr;
+            for (auto& existing : groups) {
+               if (existing.mount == m && existing.kernel == kernel) { g = &existing; break; }
+            }
+            if (!g) {
+               groups.push_back(FsGroup{m, kernel, {}});
+               g = &groups.back();
+            }
+            g->paths.push_back(p);
+         }
+
+         auto describe = [&](const FsGroup& g) {
+            if (g.kernel)
+               return std::string("Kernel filesystem");
+            return "Local " + g.mount->fstype + " filesystem, " + std::to_string(g.mount->avail_gb) + "GB available";
+         };
+
+         if (groups.size() == 1) {
+            if (groups[0].mount || groups[0].kernel)
+               comments.push_back(std::string(name) + ": " + describe(groups[0]));
+         } else {
+            for (const auto& g : groups) {
+               if (!g.mount && !g.kernel)
+                  continue;              // unknown filesystem; already has its own warning
+               std::string list;
+               for (const auto& p : g.paths) {
+                  if (!list.empty()) list += ", ";
+                  list += p;
+               }
+               comments.push_back(std::string(name) + ": " + list + ": " + describe(g));
+            }
          }
       }
 
