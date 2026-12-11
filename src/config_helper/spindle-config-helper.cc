@@ -220,30 +220,61 @@ static ExpandedPath expand_path(const std::string& path)
    return ep;
 }
 
+// Return the absolute, symlink-free form of path, even when the path does not exist yet.
+//
+// Why this is not just realpath(): realpath() fails for a path that does not exist, and
+// commpaths/cachepaths are routinely directories Spindle has yet to create.  Returning the
+// string unchanged in that case is wrong whenever a symlink sits in the existing part of the
+// path.  Seen in review (Dec 2026): with $W/local/link -> a directory on NFS,
+//     commpaths = $W/local/link          was rejected as REMOTE (it exists, so realpath worked)
+//     commpaths = $W/local/link/newdir   was kept as local (realpath failed, the string was
+//                                        looked up as written, and Spindle would then have created
+//                                        its sockets on the NFS directory)
+// So: resolve the longest prefix that does exist, then put the not-yet-existing remainder back.
+// Anything that later asks "which filesystem is this on?" must be given the result of this
+// function, never the path as written.
+//
+// The remainder is appended verbatim (including any "..", which cannot be resolved against a
+// directory that does not exist).
 static std::string resolve_real_path(const std::string& path)
 {
    if (path.empty()) {
       return path;
    }
 
-   char resolved[PATH_MAX];
-   if (realpath(path.c_str(), resolved) != nullptr) {
-      return std::string(resolved);
-   }
-
-   // If realpath fails, try to handle relative paths manually
+   std::string abs = path;
    if (path[0] != '/') {
       char cwd[PATH_MAX];
-      if (getcwd(cwd, sizeof(cwd))) {
-         std::string abs = std::string(cwd) + "/" + path;
-         if (realpath(abs.c_str(), resolved) != nullptr) {
-            return std::string(resolved);
-         }
-         return abs;  // Return constructed absolute path even if realpath fails
+      if (!getcwd(cwd, sizeof(cwd))) {
+         return path;   // cannot even make it absolute
       }
+      abs = std::string(cwd) + "/" + path;
    }
 
-   return path;  // Return original if we can't resolve
+   // Peel components off the end until the rest resolves.
+   std::string remainder;
+   std::string head = abs;
+   while (true) {
+      char resolved[PATH_MAX];
+      if (realpath(head.c_str(), resolved) != nullptr) {
+         std::string result(resolved);
+         if (!remainder.empty()) {
+            if (result.empty() || result.back() != '/')
+               result += '/';
+            result += remainder;
+         }
+         return result;
+      }
+
+      size_t slash = head.rfind('/');
+      if (slash == std::string::npos || head == "/")
+         return abs;    // nothing resolves (not even /); give back the absolute form
+
+      std::string component = head.substr(slash + 1);
+      if (!component.empty())
+         remainder = remainder.empty() ? component : component + "/" + remainder;
+      head = (slash == 0) ? "/" : head.substr(0, slash);
+   }
 }
 
 static const MountPoint* find_mount_for_path(const std::string& resolved_path,
@@ -845,6 +876,16 @@ static std::set<std::string> split_path_list(const std::string& list)
    return result;
 }
 
+// Build the list of top-level directories that are node-local.
+//
+// Each directory is judged by where it REALLY lives.  On many systems /bin, /lib and /lib64 are
+// symlinks into /usr; if /usr is remote, those names are remote too even though nothing is
+// mounted at or under "/bin" itself.  So the lookup uses the resolved path, while the list
+// keeps the name as it appears under "/" (that is what Spindle matches file names against).
+//
+// SPINDLE_CONFIG_HELPER_ROOT substitutes another directory for "/" when listing top-level
+// names.  Like SPINDLE_CONFIG_HELPER_MOUNTS it exists only so tests can build a root with
+// symlinks in it; it is not meant for users.
 static std::vector<std::string> generate_localprefix(const std::vector<MountPoint>& mounts)
 {
    std::vector<std::string> local_dirs;
@@ -854,8 +895,13 @@ static std::vector<std::string> generate_localprefix(const std::vector<MountPoin
    local_dirs.push_back("/sys");
    local_dirs.push_back("/dev");
 
+   const char *root_override = getenv("SPINDLE_CONFIG_HELPER_ROOT");
+   std::string rootdir = (root_override && *root_override) ? root_override : "/";
+   if (rootdir.back() != '/')
+      rootdir += '/';
+
    // Get top-level directories
-   DIR* dir = opendir("/");
+   DIR* dir = opendir(rootdir.c_str());
    if (!dir) {
       return local_dirs;
    }
@@ -871,14 +917,17 @@ static std::vector<std::string> generate_localprefix(const std::vector<MountPoin
          continue;
       }
 
-      // Check if directory
+      // Where the entry really is (it may be a symlink).
+      std::string real = resolve_real_path(rootdir + entry->d_name);
+
+      // Check if directory (stat follows symlinks; a dangling link is skipped)
       struct stat st;
-      if (stat(top_level.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+      if (stat(real.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
          continue;
       }
 
-      // Skip if has remote mounts underneath
-      if (has_remote_mount_under(top_level, mounts)) {
+      // Skip if it is on a remote filesystem, or has one mounted underneath
+      if (has_remote_mount_under(real, mounts)) {
          continue;
       }
 
