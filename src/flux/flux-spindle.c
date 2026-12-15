@@ -34,6 +34,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 
 #include "spindle_launch.h"
 #include "fluxmgr.h"
+#include "flux_fault_inject.h"
 #include "parseloc.h"
 
 #define debug_printf(PRIORITY, FORMAT, ...)                         \
@@ -88,14 +89,18 @@ static void free_argv (char **argv)
     }
 }
 
-static int spindle_in_session_mode(flux_t *flux_handle, int *argc, char ***argv)
+/* fault_point selects the test fault point for this lookup. */
+static int spindle_in_session_mode(flux_t *flux_handle, const char *fault_point, int *argc, char ***argv)
 {
    char *bootstrap_str = NULL;
    int result;
    int spaces, i;
    char *s;
 
-   result = fluxmgr_get_bootstrap(flux_handle, (argc && argv) ? &bootstrap_str : NULL);
+   if (spindle_flux_test_fault_point(fault_point))
+      result = -1;
+   else
+      result = fluxmgr_get_bootstrap(flux_handle, (argc && argv) ? &bootstrap_str : NULL);
    if (result == -1) {
       err_printf(1, "Could not get bootstrap args from flux\n");
       return -1;
@@ -355,6 +360,9 @@ static void wait_for_shell_init (flux_future_t *f, void *arg)
     }
     flux_future_destroy (f);
 
+    if (spindle_flux_test_fault_point("event"))
+        return;
+
     /*  Now that port and num_ports are obtained from rank 0, start
      *   the backends and frontend on rank 0
      */
@@ -604,7 +612,9 @@ static int sp_init (flux_plugin_t *p,
     {
        static const char *passthrough[] = {
           "COBO_CONNECT_TIMELIMIT", "SPINDLE_TEST_BE_EXIT", "SPINDLE_TEST_BE_EXIT_HOSTS",
-          "SPINDLE_TEST_BE_STALL", "SPINDLE_TEST_BE_STALL_SECS", "SPINDLE_TEST_BE_FAULT_PHASE", NULL
+          "SPINDLE_TEST_BE_STALL", "SPINDLE_TEST_BE_STALL_SECS", "SPINDLE_TEST_BE_FAULT_PHASE",
+          "SPINDLE_TEST_FLUX_STALL", "SPINDLE_TEST_FLUX_FAIL", "SPINDLE_TEST_FLUX_HOSTS",
+          "SPINDLE_TEST_FLUX_STALL_SECS", NULL
        };
        const char *val;
        int j;
@@ -659,7 +669,7 @@ static int sp_init (flux_plugin_t *p,
         logerrno_printf_and_return(1, "failed to create spindle ctx\n");
     }
 
-    rc = spindle_in_session_mode(h, NULL, NULL);
+    rc = spindle_in_session_mode(h, "kvs-init", NULL, NULL);
     if (rc == -1) {
        logerrno_printf_and_return(1, "failed to read session info from flux\n");
        spindle_ctx_destroy(ctx);
@@ -764,7 +774,7 @@ static int sp_task (flux_plugin_t *p,
     flux_shell_task_t *task = flux_shell_current_task (shell);
     flux_cmd_t *cmd = flux_shell_task_cmd (task);
 
-    session_mode = spindle_in_session_mode(h, &bootstrap_argc, &bootstrap_argv);
+    session_mode = spindle_in_session_mode(h, "kvs-task", &bootstrap_argc, &bootstrap_argv);
     if (session_mode == -1) {
        logerrno_printf_and_return(1, "Failed to lookup whether we're in session mode\n");
        return -1;
@@ -809,7 +819,7 @@ static int sp_exit (flux_plugin_t *p,
     struct spindle_ctx *ctx = flux_plugin_aux_get (p, "spindle");
     if (!spindle_is_enabled(ctx))
        return 0;
-    if (spindle_in_session_mode(h, NULL, NULL) > 0)
+    if (spindle_in_session_mode(h, "kvs-exit", NULL, NULL) > 0)
        return 0;
     if (ctx && ctx->params.opts & OPT_OFF)
        return 0;

@@ -115,6 +115,7 @@ libfluxsessionfe_la_DEPENDENCIES = $(am__DEPENDENCIES_1) \
 am__dirstamp = $(am__leading_dot)dirstamp
 am_libfluxsessionfe_la_OBJECTS =  \
 	$(top_builddir)/../flux/libfluxsessionfe_la-fluxmgr.lo \
+	$(top_builddir)/../flux/libfluxsessionfe_la-flux_fault_inject.lo \
 	$(top_builddir)/../flux/libfluxsessionfe_la-spindlefemgr.lo
 libfluxsessionfe_la_OBJECTS = $(am_libfluxsessionfe_la_OBJECTS)
 AM_V_lt = $(am__v_lt_@AM_V@)
@@ -140,7 +141,8 @@ am__v_at_1 =
 DEFAULT_INCLUDES = -I.@am__isrc@ -I$(top_builddir)
 depcomp = $(SHELL) $(top_srcdir)/../../scripts/depcomp
 am__maybe_remake_depfiles = depfiles
-am__depfiles_remade = $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-fluxmgr.Plo \
+am__depfiles_remade = $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-flux_fault_inject.Plo \
+	$(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-fluxmgr.Plo \
 	$(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-spindlefemgr.Plo
 am__mv = mv -f
 COMPILE = $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) \
@@ -340,7 +342,7 @@ top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 noinst_LTLIBRARIES = libfluxsessionfe.la
-libfluxsessionfe_la_SOURCES = $(top_srcdir)/../flux/fluxmgr.c $(top_srcdir)/../flux/spindlefemgr.c 
+libfluxsessionfe_la_SOURCES = $(top_srcdir)/../flux/fluxmgr.c $(top_srcdir)/../flux/flux_fault_inject.c $(top_srcdir)/../flux/spindlefemgr.c 
 libfluxsessionfe_la_CPPFLAGS = -I$(top_srcdir)/../include -I$(top_srcdir)/../flux $(FLUX_CORE_CFLAGS) $(FLUX_HOSTLIST_CFLAGS)
 libfluxsessionfe_la_LDFLAGS = $(fluxplugin_ldflags) -Wl,--allow-multiple-definition
 libfluxsessionfe_la_LIBADD = $(FLUX_CORE_LIBS) $(FLUX_HOSTLIST_LIBS)
@@ -397,6 +399,9 @@ $(top_builddir)/../flux/$(DEPDIR)/$(am__dirstamp):
 $(top_builddir)/../flux/libfluxsessionfe_la-fluxmgr.lo:  \
 	$(top_builddir)/../flux/$(am__dirstamp) \
 	$(top_builddir)/../flux/$(DEPDIR)/$(am__dirstamp)
+$(top_builddir)/../flux/libfluxsessionfe_la-flux_fault_inject.lo:  \
+	$(top_builddir)/../flux/$(am__dirstamp) \
+	$(top_builddir)/../flux/$(DEPDIR)/$(am__dirstamp)
 $(top_builddir)/../flux/libfluxsessionfe_la-spindlefemgr.lo:  \
 	$(top_builddir)/../flux/$(am__dirstamp) \
 	$(top_builddir)/../flux/$(DEPDIR)/$(am__dirstamp)
@@ -412,6 +417,7 @@ mostlyclean-compile:
 distclean-compile:
 	-rm -f *.tab.c
 
+@AMDEP_TRUE@@am__include@ @am__quote@$(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-flux_fault_inject.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@$(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-fluxmgr.Plo@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@$(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-spindlefemgr.Plo@am__quote@ # am--include-marker
 
@@ -451,6 +457,13 @@ $(top_builddir)/../flux/libfluxsessionfe_la-fluxmgr.lo: $(top_builddir)/../flux/
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='$(top_builddir)/../flux/fluxmgr.c' object='$(top_builddir)/../flux/libfluxsessionfe_la-fluxmgr.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libfluxsessionfe_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o $(top_builddir)/../flux/libfluxsessionfe_la-fluxmgr.lo `test -f '$(top_builddir)/../flux/fluxmgr.c' || echo '$(srcdir)/'`$(top_builddir)/../flux/fluxmgr.c
+
+$(top_builddir)/../flux/libfluxsessionfe_la-flux_fault_inject.lo: $(top_builddir)/../flux/flux_fault_inject.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libfluxsessionfe_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT $(top_builddir)/../flux/libfluxsessionfe_la-flux_fault_inject.lo -MD -MP -MF $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-flux_fault_inject.Tpo -c -o $(top_builddir)/../flux/libfluxsessionfe_la-flux_fault_inject.lo `test -f '$(top_builddir)/../flux/flux_fault_inject.c' || echo '$(srcdir)/'`$(top_builddir)/../flux/flux_fault_inject.c
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-flux_fault_inject.Tpo $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-flux_fault_inject.Plo
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='$(top_builddir)/../flux/flux_fault_inject.c' object='$(top_builddir)/../flux/libfluxsessionfe_la-flux_fault_inject.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libfluxsessionfe_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o $(top_builddir)/../flux/libfluxsessionfe_la-flux_fault_inject.lo `test -f '$(top_builddir)/../flux/flux_fault_inject.c' || echo '$(srcdir)/'`$(top_builddir)/../flux/flux_fault_inject.c
 
 $(top_builddir)/../flux/libfluxsessionfe_la-spindlefemgr.lo: $(top_builddir)/../flux/spindlefemgr.c
 @am__fastdepCC_TRUE@	$(AM_V_CC)$(LIBTOOL) $(AM_V_lt) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(libfluxsessionfe_la_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT $(top_builddir)/../flux/libfluxsessionfe_la-spindlefemgr.lo -MD -MP -MF $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-spindlefemgr.Tpo -c -o $(top_builddir)/../flux/libfluxsessionfe_la-spindlefemgr.lo `test -f '$(top_builddir)/../flux/spindlefemgr.c' || echo '$(srcdir)/'`$(top_builddir)/../flux/spindlefemgr.c
@@ -593,7 +606,8 @@ clean-am: clean-generic clean-libtool clean-noinstLTLIBRARIES \
 	mostlyclean-am
 
 distclean: distclean-am
-		-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-fluxmgr.Plo
+		-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-flux_fault_inject.Plo
+	-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-fluxmgr.Plo
 	-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-spindlefemgr.Plo
 	-rm -f Makefile
 distclean-am: clean-am distclean-compile distclean-generic \
@@ -640,7 +654,8 @@ install-ps-am:
 installcheck-am:
 
 maintainer-clean: maintainer-clean-am
-		-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-fluxmgr.Plo
+		-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-flux_fault_inject.Plo
+	-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-fluxmgr.Plo
 	-rm -f $(top_builddir)/../flux/$(DEPDIR)/libfluxsessionfe_la-spindlefemgr.Plo
 	-rm -f Makefile
 maintainer-clean-am: distclean-am maintainer-clean-generic

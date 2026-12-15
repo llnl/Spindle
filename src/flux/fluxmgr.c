@@ -15,6 +15,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 */
 
 #include "fluxmgr.h"
+#include "flux_fault_inject.h"
 #include "spindle_launch.h"
 
 #include <flux/core.h>
@@ -33,6 +34,9 @@ int fluxmgr_init()
    if (flux_handle)
       return 0;
    
+   if (spindle_flux_test_fault_point("open"))
+      return -1;
+
    flux_handle = flux_open(NULL, 0);
    if (!flux_handle) {
       error = errno;
@@ -81,6 +85,9 @@ int fluxmgr_add_to_kvs(const char *daemon_args, const char *bootstrap_args, cons
    flux_kvs_txn_t *kvs_transaction;
    int result, error;
    
+   if (spindle_flux_test_fault_point("kvs-put"))
+      return -1;
+
    spindle_debug_printf(2, "Creating kvs spindle namespace\n");
    fresult = flux_kvs_namespace_create(flux_handle, SPINDLE_KVS_NAMESPACE, FLUX_USERID_UNKNOWN, 0);
    if (!fresult) {
