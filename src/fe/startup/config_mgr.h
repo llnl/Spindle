@@ -135,7 +135,12 @@ enum CmdlineShortOptions {
    shortCrashDedup = 301,
    shortCrashAltstack = 302,
    shortCrashLog = 303,
-   shortCalcTLS = 304
+   shortCalcTLS = 304,
+   // Synonyms (--commpath, --cachepath).  Every command-line option needs a key of its own: the
+   // argument parser hands us the key, not the name, and an entry with shortNone (0) cannot be
+   // found again, so the option was rejected as "should have been recognized".
+   shortCommPath = 305,
+   shortCachePath = 306
 };
 
 enum CmdlineGroups {

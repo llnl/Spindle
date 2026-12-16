@@ -366,7 +366,7 @@ BUILT_SOURCES = libtest10.so libtest11.so libtest12.so libtest13.so \
 	realpath_free_test realpath_free_lib_test crash_test \
 	crash_test_fixedaddr crash_test_pie libcrashfuncs.so \
 	libcrashctor.so libcrashfixed.so run_crash_tests.sh \
-	commpath_space_test.sh
+	commpath_space_test.sh cmdline_synonym_test.sh
 @BGQ_BLD_FALSE@DYNAMIC_FLAG = 
 @BGQ_BLD_TRUE@DYNAMIC_FLAG = -dynamic
 @BGQ_BLD_FALSE@IS_BLUEGENE = false
@@ -382,7 +382,7 @@ test_driver_libsLDADD = -ltest10 -ltest11 -ltest12 -ltest13 -ltest14 -ltest15 -l
 test_driver_libsLDFLAGS = -Wl,-E -L$(top_builddir)/testsuite $(MPI_CLDFLAGS) -L$(top_builddir)/src/client/spindle_api -L. $(DYNAMIC_FLAG) -no-install $(LDFLAGS) -Wl,-rpath,$(PWD)/origin_dir -L$(PWD)/origin_dir -Wl,-rpath-link,$(PWD)/origin_dir/origin_subdir -L$(PWD)/exeorigin_dir '-Wl,-rpath,$$ORIGIN/exeorigin_dir'
 REGLIB_SRC = $(srcdir)/registerlib.c
 LD_FUNCDICT = -L$(top_builddir)/testsuite -lfuncdict
-EXTRA_DIST = commpath_space_test_template.sh run_crash_tests_template.sh crash_test.c crash_functions.c crash_functions.h libcrashfuncs.c libcrashctor.c libcrashfixed.c
+EXTRA_DIST = cmdline_synonym_test_template.sh commpath_space_test_template.sh run_crash_tests_template.sh crash_test.c crash_functions.c crash_functions.h libcrashfuncs.c libcrashctor.c libcrashfixed.c
 LONG_NEEDED_PAD = $$(printf '/%.0s' $$(seq 300))
 LONG_NEEDED_TARGET = origin_dir/origin_subdir/liborigintarget.so
 LONG_NEEDED_LIBS = -Wl,--no-as-needed -lc "$(LONG_NEEDED_PAD)$(abs_builddir)/$(LONG_NEEDED_TARGET)" -ldl
@@ -415,9 +415,10 @@ CLEANFILES = libtest10.c libtest11.c libtest12.c libtest13.c \
 	exec_shell.tcsh exec_shell_env.sh exec_shell_expected_output \
 	exec_shell crash_test crash_test_fixedaddr crash_test_pie \
 	libcrashfuncs.so libcrashctor.so libcrashfixed.so \
-	run_crash_tests.sh commpath_space_test.sh libbigtls204800.so \
-	libbigtls1048576.so close_range_test libtagmalloc.so \
-	liblongdlopendep.so liblongdlopen.so long_needed_path_test \
+	run_crash_tests.sh commpath_space_test.sh \
+	cmdline_synonym_test.sh libbigtls204800.so libbigtls1048576.so \
+	close_range_test libtagmalloc.so liblongdlopendep.so \
+	liblongdlopen.so long_needed_path_test \
 	long_needed_app_malloc_test long_needed_lib_malloc_test \
 	realpath_free_test realpath_free_lib_test
 all: $(BUILT_SOURCES)
@@ -1161,6 +1162,9 @@ libcrashfixed.so: $(srcdir)/libcrashfixed.c
 	$(AM_V_CCLD)$(CC) $(CFLAGS) -O0 -fno-omit-frame-pointer -shared -fPIC \
 		-Wl,-Ttext-segment=$(CRASH_FIXED_LIB_ADDR) \
 		-o $@ $(srcdir)/libcrashfixed.c
+
+cmdline_synonym_test.sh: $(srcdir)/cmdline_synonym_test_template.sh $(top_builddir)/Makefile
+	$(AM_V_GEN)$(SED) -e s,TEST_RESOURCE_MANAGER,$(TESTRM),g\;s,SPINDLE_EXEC,$(bindir)/spindle,g < $< > $@; chmod 700 $@
 
 commpath_space_test.sh: $(srcdir)/commpath_space_test_template.sh $(top_builddir)/Makefile
 	$(AM_V_GEN)$(SED) -e s,TEST_RESOURCE_MANAGER,$(TESTRM),g\;s,SPINDLE_EXEC,$(bindir)/spindle,g < $< > $@; chmod 700 $@

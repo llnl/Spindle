@@ -218,6 +218,9 @@ CHECK_RETCODE
 ./commpath_space_test.sh
 CHECK_RETCODE
 
+./cmdline_synonym_test.sh
+CHECK_RETCODE
+
 if [[ $GLOBAL_RESULT != 0 ]]; then
     echo SOME TESTS FAILED
     exit -1
