@@ -326,11 +326,11 @@ run_case() {
    fi
 }
 
-# A session started with a fault injected must fail to start:
-# session_start_fault NAME VAR=VALUE...
+# A session started with a fault injected must fail to start and print MESSAGE:
+# session_start_fault NAME MESSAGE VAR=VALUE...
 session_start_fault() {
-   local name=$1 out rc sid
-   shift
+   local name=$1 message=$2 out rc sid
+   shift 2
    out="$SCRATCH/$name.log"
    timeout -k 10 "$BOUND" env "$@" "$SPINDLE" --start-session >"$out" 2>"$out.err"
    rc=$?
@@ -343,6 +343,8 @@ session_start_fault() {
       fail "$name: --start-session reported success (log $out.err)"
    elif session_published; then
       fail "$name: failed session left published in the Flux KVS"
+   elif ! grep -Fq -- "$message" "$out.err"; then
+      fail "$name: expected message '$message' (log $out.err)"
    else
       check_leftovers "$name" && pass "$name (rc=$rc)"
    fi
@@ -407,7 +409,8 @@ export COBO_CONNECT_TIMELIMIT="$TIMELIMIT" SPINDLE_READY_TIMELIMIT="$READY_WAIT"
 if (( SESSION )); then
    # The server on the last node exits before listening
    selected session-exit-host-early &&
-      session_start_fault session-exit-host-early SPINDLE_TEST_BE_EXIT_HOSTS="$LAST_HOST"
+      session_start_fault session-exit-host-early "$LAST_HOST (rank $LAST): could not be reached" \
+         SPINDLE_TEST_BE_EXIT_HOSTS="$LAST_HOST"
    # Client died after creating both FIFOs: the server's open of -0 gets ENXIO
    selected session-stale-fifo && session_job session-stale-fifo stale_fifos 999999 0 1
    selected session-stale-fifo1 && session_job session-stale-fifo1 stale_fifos 999998 1
@@ -416,12 +419,14 @@ if (( SESSION )); then
 elif (( PLUGIN )); then
    # The session cases run first so that the table's last case checks cleanup after all of them
    selected session-kvs-put-fail &&
-      session_start_fault session-kvs-put-fail SPINDLE_TEST_FLUX_FAIL=kvs-put
+      session_start_fault session-kvs-put-fail "Internal error while spawning spindle daemons" \
+         SPINDLE_TEST_FLUX_FAIL=kvs-put
    selected session-open-fail &&
-      session_start_fault session-open-fail SPINDLE_TEST_FLUX_FAIL=open
+      session_start_fault session-open-fail "Internal error while initializing spindle" \
+         SPINDLE_TEST_FLUX_FAIL=open
    selected session-kvs-put-stall &&
-      session_start_fault session-kvs-put-stall SPINDLE_TEST_FLUX_STALL=kvs-put \
-         SPINDLE_TEST_FLUX_STALL_SECS="$BOUND"
+      session_start_fault session-kvs-put-stall "writing Spindle session info to the Flux KVS" \
+         SPINDLE_TEST_FLUX_STALL=kvs-put SPINDLE_TEST_FLUX_STALL_SECS="$BOUND"
    run_table "${FLUX_CASES_TABLE[@]}"
 else
    run_table "${CASES_TABLE[@]}"

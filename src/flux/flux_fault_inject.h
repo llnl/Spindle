@@ -31,6 +31,5 @@ int spindle_flux_test_fails(const char *point);
    For indefinite stalls, returns a future that is never fulfilled to be waited on in
    place of the real request. */
 flux_future_t *spindle_flux_test_stalled_lookup(flux_t *h, const char *point, double *limit);
-flux_future_t *spindle_flux_test_stalled_future(flux_t *h, const char *point, double *limit);
 
 #endif

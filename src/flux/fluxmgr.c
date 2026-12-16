@@ -107,23 +107,29 @@ int fluxmgr_is_headnode()
    return (rank == 0) ? 1 : 0;
 }
 
-/* Wait for a session write until deadline.  Returns -1 if it timed out. */
+/* Wait for a session write until deadline.  Returns -1 if it did not complete. */
 static int wait_for_kvs_write(flux_future_t *fresult, const struct timespec *deadline, int timelimit)
 {
    struct timespec now;
    double remaining;
+   int error;
 
    clock_gettime(CLOCK_MONOTONIC, &now);
    remaining = (double) (deadline->tv_sec - now.tv_sec) + (double) (deadline->tv_nsec - now.tv_nsec) / 1e9;
    /* A negative timeout would wait without a limit. */
    if (remaining < 0.)
       remaining = 0.;
-   if (flux_future_wait_for(fresult, remaining) == -1 && errno == ETIMEDOUT) {
+   if (flux_future_wait_for(fresult, remaining) == 0)
+      return 0;
+   error = errno;
+   if (error == ETIMEDOUT) {
       spindle_debug_printf(1, "ERROR: Timed out after %d seconds writing Spindle session info to the Flux KVS\n", timelimit);
       fprintf(stderr, "Timed out after %d seconds writing Spindle session info to the Flux KVS\n", timelimit);
-      return -1;
    }
-   return 0;
+   else {
+      spindle_debug_printf(1, "ERROR: Error in flux_future_wait_for on session write: %s\n", strerror(error));
+   }
+   return -1;
 }
 
 int fluxmgr_add_to_kvs(const char *daemon_args, const char *bootstrap_args, const char *default_session)
@@ -139,7 +145,7 @@ int fluxmgr_add_to_kvs(const char *daemon_args, const char *bootstrap_args, cons
       return -1;
 
    spindle_debug_printf(2, "Creating kvs spindle namespace\n");
-   fresult = spindle_flux_test_stalled_future(flux_handle, "kvs-put", &limit);
+   fresult = spindle_flux_test_stalled_lookup(flux_handle, "kvs-put", &limit);
    clock_gettime(CLOCK_MONOTONIC, &deadline);
    deadline.tv_sec += (time_t) limit;
    if (!fresult)

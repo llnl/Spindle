@@ -131,10 +131,14 @@ static int stalls_at(const char *point)
 /* For indefinite stalls or stalls longer than the time limit, produce a future 
  * which will never be fulfilled. For stalls shorter than the limit, wait on an
  * unfulfilled future for the limit. Limit of 0 indicates unbounded wait. */
-static flux_future_t *stall_on(flux_future_t *f, const char *point, double *limit)
+flux_future_t *spindle_flux_test_stalled_lookup(flux_t *h, const char *point, double *limit)
 {
+   flux_future_t *f;
    double secs = (double) stall_secs();
 
+   if (!stalls_at(point))
+      return NULL;
+   f = flux_kvs_lookup(h, NULL, FLUX_KVS_WAITCREATE, "spindle-test-never-created");
    if (!f)
       return NULL;
    spindle_debug_printf(1, "Test fault: stalling at %s\n", point);
@@ -145,24 +149,4 @@ static flux_future_t *stall_on(flux_future_t *f, const char *point, double *limi
    if (*limit > 0.)
       *limit -= secs;
    return NULL;
-}
-
-flux_future_t *spindle_flux_test_stalled_lookup(flux_t *h, const char *point, double *limit)
-{
-   if (!stalls_at(point))
-      return NULL;
-   return stall_on(flux_kvs_lookup(h, NULL, FLUX_KVS_WAITCREATE, "spindle-test-never-created"),
-                   point, limit);
-}
-
-flux_future_t *spindle_flux_test_stalled_future(flux_t *h, const char *point, double *limit)
-{
-   flux_future_t *f;
-
-   if (!stalls_at(point))
-      return NULL;
-   f = flux_future_create(NULL, NULL);
-   if (f)
-      flux_future_set_flux(f, h);
-   return stall_on(f, point, limit);
 }
