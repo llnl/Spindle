@@ -97,10 +97,15 @@ static int spindle_in_session_mode(flux_t *flux_handle, const char *fault_point,
    int spaces, i;
    char *s;
 
-   if (spindle_flux_test_fault_point(fault_point))
-      result = -1;
-   else
-      result = fluxmgr_get_bootstrap(flux_handle, (argc && argv) ? &bootstrap_str : NULL);
+   result = fluxmgr_get_bootstrap(flux_handle, fault_point, (argc && argv) ? &bootstrap_str : NULL);
+   if (result == -3) {
+      char host[256] = "";
+      gethostname(host, sizeof(host));
+      host[sizeof(host) - 1] = '\0';
+      err_printf(1, "Timed out after %d seconds reading Spindle session info from the Flux KVS on %s\n",
+                 fluxmgr_startup_timelimit(), host);
+      return -1;
+   }
    if (result == -1) {
       err_printf(1, "Could not get bootstrap args from flux\n");
       return -1;
@@ -614,7 +619,7 @@ static int sp_init (flux_plugin_t *p,
           "COBO_CONNECT_TIMELIMIT", "SPINDLE_TEST_BE_EXIT", "SPINDLE_TEST_BE_EXIT_HOSTS",
           "SPINDLE_TEST_BE_STALL", "SPINDLE_TEST_BE_STALL_SECS", "SPINDLE_TEST_BE_FAULT_PHASE",
           "SPINDLE_TEST_FLUX_STALL", "SPINDLE_TEST_FLUX_FAIL", "SPINDLE_TEST_FLUX_HOSTS",
-          "SPINDLE_TEST_FLUX_STALL_SECS", NULL
+          "SPINDLE_TEST_FLUX_STALL_SECS", "SPINDLE_READY_TIMELIMIT", NULL
        };
        const char *val;
        int j;

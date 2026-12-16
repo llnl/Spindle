@@ -82,9 +82,9 @@ FLUX_CASES_TABLE=(
  'event-delay-first  ; SPINDLE_TEST_FLUX_STALL=event SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@ SPINDLE_TEST_FLUX_STALL_SECS=@HALF@             ; success ;'
  'kvs-fail-init      ; SPINDLE_TEST_FLUX_FAIL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                                ; failure ; Could not get bootstrap args from flux'
  'open-fail          ; SPINDLE_TEST_FLUX_FAIL=open SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                                    ; failure ; Could not get bootstrap args from flux'
- 'kvs-stall-init     ; SPINDLE_TEST_FLUX_STALL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ;'
- 'kvs-stall-init-all ; SPINDLE_TEST_FLUX_STALL=kvs-init                                                                                   ; failure ;'
- 'kvs-stall-task     ; SPINDLE_TEST_FLUX_STALL=kvs-task SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ;'
+ 'kvs-stall-init     ; SPINDLE_TEST_FLUX_STALL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ; reading Spindle session info from the Flux KVS on @LAST_HOST@'
+ 'kvs-stall-init-all ; SPINDLE_TEST_FLUX_STALL=kvs-init                                                                                   ; failure ; reading Spindle session info from the Flux KVS on'
+ 'kvs-stall-task     ; SPINDLE_TEST_FLUX_STALL=kvs-task SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ; reading Spindle session info from the Flux KVS on @LAST_HOST@'
  'event-drop-first   ; SPINDLE_TEST_FLUX_FAIL=event SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@                                                  ; failure ;'
  'baseline-end       ;                                                                                                                    ; success ;'
 )

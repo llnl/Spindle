@@ -43,17 +43,23 @@ static int list_contains(const char *list, const char *item)
    return 0;
 }
 
+static int stall_secs(void)
+{
+   const char *secs_s = getenv("SPINDLE_TEST_FLUX_STALL_SECS");
+   return secs_s ? atoi(secs_s) : 300;
+}
+
 /* Stall until the stall time elapses */
 static void stall(void)
 {
-   const char *secs_s = getenv("SPINDLE_TEST_FLUX_STALL_SECS");
    struct timespec deadline;
    clock_gettime(CLOCK_MONOTONIC, &deadline);
-   deadline.tv_sec += secs_s ? atoi(secs_s) : 300;
+   deadline.tv_sec += stall_secs();
    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == EINTR);
 }
 
-int spindle_flux_test_fault_point(const char *point)
+/* Check whether fault injection is enabled on this host. */
+static int faults_enabled(void)
 {
    char host[256];
    const char *stall_list = getenv("SPINDLE_TEST_FLUX_STALL");
@@ -74,6 +80,16 @@ int spindle_flux_test_fault_point(const char *point)
       if (!list_contains(host_list, host))
          return 0;
    }
+   return 1;
+}
+
+int spindle_flux_test_fault_point(const char *point)
+{
+   const char *stall_list = getenv("SPINDLE_TEST_FLUX_STALL");
+   const char *fail_list = getenv("SPINDLE_TEST_FLUX_FAIL");
+
+   if (!faults_enabled())
+      return 0;
 
    /* If this point is listed in SPINDLE_TEST_FLUX_STALL,
     * stall at the fault point. */
@@ -89,4 +105,64 @@ int spindle_flux_test_fault_point(const char *point)
       return 1;
    }
    return 0;
+}
+
+int spindle_flux_test_fails(const char *point)
+{
+   const char *fail_list = getenv("SPINDLE_TEST_FLUX_FAIL");
+
+   if (!point || !fail_list || !*fail_list || !faults_enabled())
+      return 0;
+   if (!list_contains(fail_list, point))
+      return 0;
+   spindle_debug_printf(1, "Test fault: failing at %s\n", point);
+   return 1;
+}
+
+static int stalls_at(const char *point)
+{
+   const char *stall_list = getenv("SPINDLE_TEST_FLUX_STALL");
+
+   if (!point || !stall_list || !*stall_list || !faults_enabled())
+      return 0;
+   return list_contains(stall_list, point);
+}
+
+/* For indefinite stalls or stalls longer than the time limit, produce a future 
+ * which will never be fulfilled. For stalls shorter than the limit, wait on an
+ * unfulfilled future for the limit. Limit of 0 indicates unbounded wait. */
+static flux_future_t *stall_on(flux_future_t *f, const char *point, double *limit)
+{
+   double secs = (double) stall_secs();
+
+   if (!f)
+      return NULL;
+   spindle_debug_printf(1, "Test fault: stalling at %s\n", point);
+   if (*limit > 0. && secs >= *limit)
+      return f;
+   flux_future_wait_for(f, secs);
+   flux_future_destroy(f);
+   if (*limit > 0.)
+      *limit -= secs;
+   return NULL;
+}
+
+flux_future_t *spindle_flux_test_stalled_lookup(flux_t *h, const char *point, double *limit)
+{
+   if (!stalls_at(point))
+      return NULL;
+   return stall_on(flux_kvs_lookup(h, NULL, FLUX_KVS_WAITCREATE, "spindle-test-never-created"),
+                   point, limit);
+}
+
+flux_future_t *spindle_flux_test_stalled_future(flux_t *h, const char *point, double *limit)
+{
+   flux_future_t *f;
+
+   if (!stalls_at(point))
+      return NULL;
+   f = flux_future_create(NULL, NULL);
+   if (f)
+      flux_future_set_flux(f, h);
+   return stall_on(f, point, limit);
 }

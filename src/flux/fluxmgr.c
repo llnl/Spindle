@@ -14,6 +14,7 @@ program; if not, write to the Free Software Foundation, Inc., 59 Temple
 Place, Suite 330, Boston, MA 02111-1307 USA
 */
 
+#include "config.h"
 #include "fluxmgr.h"
 #include "flux_fault_inject.h"
 #include "spindle_launch.h"
@@ -22,11 +23,45 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include <flux/hostlist.h>
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 static flux_t *flux_handle;
 
 #define SPINDLE_KVS_NAMESPACE "spindle"
+
+#ifndef COBO_CONNECT_TIMELIMIT
+#define COBO_CONNECT_TIMELIMIT (60)
+#endif
+
+int fluxmgr_startup_timelimit(void)
+{
+   const char *value = getenv("COBO_CONNECT_TIMELIMIT");
+   if (value && atoi(value) > 0)
+      return atoi(value);
+   return COBO_CONNECT_TIMELIMIT;
+}
+
+int fluxmgr_event_timelimit(void)
+{
+   const char *value = getenv("SPINDLE_READY_TIMELIMIT");
+   int startup = fluxmgr_startup_timelimit();
+   int ready, limit;
+
+   if (value && atoi(value) > 0)
+      ready = atoi(value);
+   else {
+#ifdef SPINDLE_READY_TIMELIMIT
+      ready = SPINDLE_READY_TIMELIMIT;
+#else
+      ready = 4 * startup;
+#endif
+   }
+
+   /* Report failure *before* the limit is hit or we race with Flux to abort. */
+   limit = ready - startup / 4;
+   return limit > 0 ? limit : 1;
+}
 
 int fluxmgr_init()
 {
@@ -157,11 +192,13 @@ int fluxmgr_add_to_kvs(const char *daemon_args, const char *bootstrap_args, cons
 #define GET_FROM_KVS_TIMEOUT -3
 #define GET_FROM_KVS_NO_NAMESPACE -2
 #define GET_FROM_KVS_ERR -1
-static int get_from_kvs(flux_t *fhandle, const char *name, char **value, int waitfor_timeout)
+static int get_from_kvs(flux_t *fhandle, const char *name, char **value,
+                        int waitcreate, int timelimit, const char *fault_point)
 {
    flux_future_t *fresult = NULL;
    int ret, error, result, do_fluxmgr_close = 0;
    const char *data = NULL;
+   double limit = (double) timelimit;
    
    if (!fhandle)
       fhandle = flux_handle;
@@ -171,7 +208,14 @@ static int get_from_kvs(flux_t *fhandle, const char *name, char **value, int wai
       fhandle = flux_handle;
    }
    
-   fresult = flux_kvs_lookup(fhandle, SPINDLE_KVS_NAMESPACE, waitfor_timeout ? FLUX_KVS_WAITCREATE : 0, name);
+   if (spindle_flux_test_fails(fault_point)) {
+      ret = GET_FROM_KVS_ERR;
+      goto done;
+   }
+
+   fresult = spindle_flux_test_stalled_lookup(fhandle, fault_point, &limit);
+   if (!fresult)
+      fresult = flux_kvs_lookup(fhandle, SPINDLE_KVS_NAMESPACE, waitcreate ? FLUX_KVS_WAITCREATE : 0, name);
    if (!fresult) {
       error = errno;
       spindle_debug_printf(1, "ERROR: Unable to lookup spindle %s in flux kvs: %s\n", name, strerror(error));
@@ -179,8 +223,8 @@ static int get_from_kvs(flux_t *fhandle, const char *name, char **value, int wai
       goto done;
    }
 
-   if (waitfor_timeout) {
-      result = flux_future_wait_for(fresult, (double) waitfor_timeout);
+   if (timelimit) {
+      result = flux_future_wait_for(fresult, limit);
       if (result == -1 && errno == ETIMEDOUT) {
          spindle_debug_printf(1, "ERROR: Timed out in waiting for spindle %s\n", name);
          ret = GET_FROM_KVS_TIMEOUT;
@@ -223,7 +267,7 @@ static int get_from_kvs(flux_t *fhandle, const char *name, char **value, int wai
 int fluxmgr_get_from_kvs(char **daemon_args, int timeout_seconds)
 {
    int result;
-   result = get_from_kvs(NULL, "daemon_args", daemon_args, timeout_seconds);
+   result = get_from_kvs(NULL, "daemon_args", daemon_args, timeout_seconds != 0, timeout_seconds, NULL);
    if (result == GET_FROM_KVS_ERR || result == GET_FROM_KVS_NO_NAMESPACE)
       return -1;
    else if (result == GET_FROM_KVS_TIMEOUT)
@@ -232,13 +276,15 @@ int fluxmgr_get_from_kvs(char **daemon_args, int timeout_seconds)
       return 0;
 }
 
-int fluxmgr_get_bootstrap(flux_t *fhandle, char **bootstrap_args)
+int fluxmgr_get_bootstrap(flux_t *fhandle, const char *fault_point, char **bootstrap_args)
 {
    (void)fhandle;
    int result;
-   result = get_from_kvs(NULL, "bootstrap_args", bootstrap_args, 0);
-   if (result == GET_FROM_KVS_ERR || result == GET_FROM_KVS_TIMEOUT)
+   result = get_from_kvs(NULL, "bootstrap_args", bootstrap_args, 0, fluxmgr_startup_timelimit(), fault_point);
+   if (result == GET_FROM_KVS_ERR)
       return -1;
+   else if (result == GET_FROM_KVS_TIMEOUT)
+      return -3;
    else if (result == GET_FROM_KVS_NO_NAMESPACE)
       return -2;
    else
@@ -248,7 +294,7 @@ int fluxmgr_get_bootstrap(flux_t *fhandle, char **bootstrap_args)
 int fluxmgr_get_default_session(char **default_session)
 {
    int result;
-   result = get_from_kvs(NULL, "session", default_session, 0);
+   result = get_from_kvs(NULL, "session", default_session, 0, fluxmgr_startup_timelimit(), NULL);
    if (result == GET_FROM_KVS_ERR || result == GET_FROM_KVS_TIMEOUT)
       return -1;
    else if (result == GET_FROM_KVS_NO_NAMESPACE)

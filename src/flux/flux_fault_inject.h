@@ -17,9 +17,20 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #ifndef _FLUX_FAULT_INJECT_H
 #define _FLUX_FAULT_INJECT_H
 
+#include <flux/core.h>
+
 /* Fault injection for startup resiliency testing.  Stalls if point is
    listed in SPINDLE_TEST_FLUX_STALL.  Returns 1 if point is listed in
    SPINDLE_TEST_FLUX_FAIL, and 0 otherwise. */
 int spindle_flux_test_fault_point(const char *point);
+
+/* Returns 1 if point is listed in SPINDLE_TEST_FLUX_FAIL. */
+int spindle_flux_test_fails(const char *point);
+
+/* Fault injection points implemented at Flux operations that return late or never.
+   For indefinite stalls, returns a future that is never fulfilled to be waited on in
+   place of the real request. */
+flux_future_t *spindle_flux_test_stalled_lookup(flux_t *h, const char *point, double *limit);
+flux_future_t *spindle_flux_test_stalled_future(flux_t *h, const char *point, double *limit);
 
 #endif
