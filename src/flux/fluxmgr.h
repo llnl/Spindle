@@ -34,8 +34,8 @@ int fluxmgr_get_default_session(char **default_session);
 int fluxmgr_get_bootstrap(flux_t *fhandle, const char *fault_point, char **bootstrap_args);
 /* Seconds to wait for a Flux request during startup */
 int fluxmgr_startup_timelimit(void);
-/* Seconds rank 0 waits for the shell.init event: less than the client ready limit */
-int fluxmgr_event_timelimit(void);
+/* Seconds clients wait for a Spindle server to be ready */
+int fluxmgr_ready_timelimit(void);
 int fluxmgr_rm_from_kvs();
 int fluxmgr_is_active();
 int fluxmgr_waitfor(int timeout);

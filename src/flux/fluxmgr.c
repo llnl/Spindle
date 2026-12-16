@@ -44,25 +44,16 @@ int fluxmgr_startup_timelimit(void)
    return COBO_CONNECT_TIMELIMIT;
 }
 
-int fluxmgr_event_timelimit(void)
+int fluxmgr_ready_timelimit(void)
 {
    const char *value = getenv("SPINDLE_READY_TIMELIMIT");
-   int startup = fluxmgr_startup_timelimit();
-   int ready, limit;
-
    if (value && atoi(value) > 0)
-      ready = atoi(value);
-   else {
+      return atoi(value);
 #ifdef SPINDLE_READY_TIMELIMIT
-      ready = SPINDLE_READY_TIMELIMIT;
+   return SPINDLE_READY_TIMELIMIT;
 #else
-      ready = 4 * startup;
+   return 4 * fluxmgr_startup_timelimit();
 #endif
-   }
-
-   /* Report failure *before* the limit is hit or we race with Flux to abort. */
-   limit = ready - startup / 4;
-   return limit > 0 ? limit : 1;
 }
 
 int fluxmgr_init()

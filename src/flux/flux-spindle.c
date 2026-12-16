@@ -75,6 +75,7 @@ struct spindle_ctx {
     flux_jobid_t id;         /* jobid                                     */
 
     char **hosts;            /* Hostlist from R expanded to array         */
+    flux_watcher_t *init_timer; /* Time limit for shell.init on rank 0    */
 };
 
 /* Free a malloc'd array of malloc'd char *
@@ -249,6 +250,7 @@ static void spindle_ctx_destroy (struct spindle_ctx *ctx)
 {
     if (ctx) {
         int saved_errno = errno;
+        flux_watcher_destroy (ctx->init_timer);
         free_argv (ctx->argv);
         free_argv (ctx->hosts);
         free (ctx);
@@ -330,6 +332,25 @@ static void run_spindle_frontend (struct spindle_ctx *ctx)
    debug_printf(2, "started spindle frontend\n");
 }
 
+/*  Rank 0 received no usable shell.init event, so no server or frontend
+ *  was started. */
+static void shell_init_timeout (flux_reactor_t *r,
+                                flux_watcher_t *w,
+                                int revents,
+                                void *arg)
+{
+    (void)r;
+    (void)w;
+    (void)revents;
+    (void)arg;
+    char host[256] = "";
+
+    gethostname (host, sizeof (host));
+    host[sizeof (host) - 1] = '\0';
+    err_printf(1, "Timed out after %d seconds waiting for the shell.init event on %s\n",
+               fluxmgr_ready_timelimit (), host);
+}
+
 /*  Callback for watching the exec eventlog
  *  Upon seeing the shell.init event, parse the spindle port and num_ports,
  *   then start backend and frontend on rank 0.
@@ -351,7 +372,8 @@ static void wait_for_shell_init (flux_future_t *f, void *arg)
     if (!(o = json_loads (event, 0, NULL))
             || json_unpack (o, "{s:s}", "name", &name) < 0)
         errno_printf_and_die(1, "failed to get event name\n");
-    if (strcmp (name, "shell.init") == 0) {
+    if (strcmp (name, "shell.init") == 0
+        && !spindle_flux_test_fault_point("event")) {
         rc = json_unpack (o,
                 "{s:{s:i s:i}}",
                 "context",
@@ -364,9 +386,8 @@ static void wait_for_shell_init (flux_future_t *f, void *arg)
         return;
     }
     flux_future_destroy (f);
-
-    if (spindle_flux_test_fault_point("event"))
-        return;
+    /* We've successfully gotten shell.init and so can stop the timeout timer */
+    flux_watcher_stop (ctx->init_timer);
 
     /*  Now that port and num_ports are obtained from rank 0, start
      *   the backends and frontend on rank 0
@@ -740,6 +761,19 @@ static int sp_init (flux_plugin_t *p,
     if (!(f = flux_job_event_watch (h, id, "guest.exec.eventlog", 0))
         || flux_future_then (f, -1., wait_for_shell_init, ctx) < 0)
         shell_die (1, "flux_job_event_watch");
+
+    if (shell_rank == 0) {
+        /* Start timer to handle shell.init not being received on time  */ 
+        flux_reactor_t *r = flux_get_reactor (h);
+        flux_reactor_now_update (r);
+        if (!(ctx->init_timer = flux_timer_watcher_create (r,
+                                  (double) fluxmgr_ready_timelimit (),
+                                  0.,
+                                  shell_init_timeout,
+                                  ctx)))
+            shell_die (1, "flux_timer_watcher_create");
+        flux_watcher_start (ctx->init_timer);
+    }
 
     /*  Return control to job shell */
     return 0;

@@ -85,7 +85,7 @@ FLUX_CASES_TABLE=(
  'kvs-stall-init     ; SPINDLE_TEST_FLUX_STALL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ; reading Spindle session info from the Flux KVS on @LAST_HOST@'
  'kvs-stall-init-all ; SPINDLE_TEST_FLUX_STALL=kvs-init                                                                                   ; failure ; reading Spindle session info from the Flux KVS on'
  'kvs-stall-task     ; SPINDLE_TEST_FLUX_STALL=kvs-task SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ; reading Spindle session info from the Flux KVS on @LAST_HOST@'
- 'event-drop-first   ; SPINDLE_TEST_FLUX_FAIL=event SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@                                                  ; failure ;'
+ 'event-drop-first   ; SPINDLE_TEST_FLUX_FAIL=event SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@                                                  ; failure ; waiting for the shell.init event on @FIRST_HOST@'
  'baseline-end       ;                                                                                                                    ; success ;'
 )
 
@@ -221,6 +221,10 @@ set_time_bounds() {
    # The SPANK plugin's task_exit waits an extra 30s for the exit socket
    if [ "$LAUNCHER" = slurm-plugin ]; then
       FAIL_WITHIN=$((FAIL_WITHIN + 30))
+   fi
+   # After the rank 0 shell fails when shell.init is not received, Flux can take up to 25s to kill the other shells
+   if (( PLUGIN )); then
+      FAIL_WITHIN=$((FAIL_WITHIN + 25))
    fi
    BOUND=$((FAIL_WITHIN + 60))
 }
