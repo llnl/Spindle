@@ -571,6 +571,19 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       return analysis;
    }
 
+   // Spindle creates spindle.<id> inside the entry (or, if the entry does not exist yet, creates
+   // the missing directories, which inherit the setgid bit from the nearest existing ancestor)
+   // and then insists on mode exactly 0700 (src/utils/spindle_mkdir.c, check_directory()).  A
+   // setgid directory therefore makes Spindle fail, silently, with exit status 255.  This is a
+   // Spindle bug, so the path is kept and the warning is emitted by output_path_option().
+   // The string is matched literally there.
+   if (!check_for_python) {
+      struct stat gst;
+      std::string creator = path_exists ? analysis.resolved : find_writable_parent(analysis.resolved);
+      if (stat(creator.c_str(), &gst) == 0 && S_ISDIR(gst.st_mode) && (gst.st_mode & S_ISGID))
+         analysis.warnings.push_back("Directory has the setgid bit set");
+   }
+
    // Find mount point (only for cache/comm paths, not python prefix)
    if (!check_for_python) {
       analysis.mount = find_mount_for_path(analysis.resolved, mounts);
@@ -668,6 +681,7 @@ static std::string determine_best_path(const std::vector<MountPoint>& mounts,
    const char* env_vars[] = {"TMPDIR", "TEMPDIR", "TMP", nullptr};
    bool any_env_set = false;
    std::string first_valid_path;
+   std::string first_valid_var;      // which environment variable first_valid_path came from
 
    // Check environment variables
    for (int i = 0; env_vars[i] != nullptr; i++) {
@@ -681,6 +695,7 @@ static std::string determine_best_path(const std::vector<MountPoint>& mounts,
          if (validate_tmpdir_path(tmpdir, mounts, error_msg)) {
             if (first_valid_path.empty()) {
                first_valid_path = tmpdir;
+               first_valid_var = env_vars[i];
             }
          }
       }
@@ -690,7 +705,12 @@ static std::string determine_best_path(const std::vector<MountPoint>& mounts,
    if (!any_env_set) {
       warnings.push_back("WARNING:  The TMPDIR environment variable was not set.");
    } else if (!first_valid_path.empty()) {
-      warnings.push_back("Note:  The TMPDIR path is local and writeable.");
+      if (first_valid_var == "TMPDIR")
+         warnings.push_back("Note:  The TMPDIR path is local and writeable.");
+      else
+         // TMPDIR itself was unset or unusable; say which variable supplied the path.
+         warnings.push_back("Note:  TMPDIR is not set to a usable path; using " + first_valid_var +
+                            " (" + first_valid_path + "), which is local and writeable.");
    } else {
       warnings.push_back("WARNING:  The TMPDIR environment variable is not a local, writeable filesystem.");
    }
@@ -1323,7 +1343,9 @@ static void print_path_variable(const std::string& name, const std::string& valu
    // No blank line after - we put blank lines BEFORE sections instead
 }
 
-static void generate_default_config(const ConfigMap& confmap,
+// Returns true if a configuration was produced, false if the helper had to report CRITICAL (no
+// usable commpaths/cachepaths); main() turns that into a non-zero exit status.
+static bool generate_default_config(const ConfigMap& confmap,
                                      const std::vector<MountPoint>& mounts,
                                      std::vector<std::string>& header_warnings,
                                      int mpi_rank, int mpi_size)
@@ -1354,7 +1376,7 @@ static void generate_default_config(const ConfigMap& confmap,
          header_warnings.push_back("          Cannot generate valid configuration");
          // Print header with errors and exit
          print_config_header(header_warnings);
-         return;
+         return false;
       }
    }
 
@@ -1409,6 +1431,7 @@ static void generate_default_config(const ConfigMap& confmap,
       std::vector<std::string> path_list;
       std::vector<PathAnalysis> analyses;
       size_t pos = 0;
+      int empty_elements = 0;
       while (pos < paths.length()) {
          size_t end = paths.find(':', pos);
          if (end == std::string::npos) {
@@ -1418,9 +1441,20 @@ static void generate_default_config(const ConfigMap& confmap,
          if (!path.empty()) {
             path_list.push_back(path);
             analyses.push_back(analyze_path(path, mounts, check_python));
+         } else {
+            empty_elements++;
          }
          pos = end + 1;
       }
+      // The loop above stops once it has passed the last ':', so a trailing ':' ("a:") ends the
+      // list with an empty entry it never visited.
+      if (!paths.empty() && paths.back() == ':')
+         empty_elements++;
+      // "a::b", ":a" and "a:" contain empty entries.  Spindle ignores them too (strtok_r()), so
+      // dropping them is harmless, but nothing is dropped without a word.
+      if (empty_elements > 0)
+         comments.push_back("NOTE: Ignored " + std::to_string(empty_elements) + " empty "
+                            + (empty_elements == 1 ? "entry" : "entries") + " in the list (Spindle ignores them too)");
 
       // Add discovered Python paths to the list
       if (config_id == confPythonPrefix) {
@@ -1593,6 +1627,25 @@ static void generate_default_config(const ConfigMap& confmap,
       // the application crashes, and the front end exits 255 without a message.  cachepaths is not
       // affected.  The path is kept, not dropped: it is a correct path that will work once Spindle
       // is fixed, and dropping it would hide the problem rather than explain it.
+      // A kept commpaths/cachepaths entry in (or under, if missing) a setgid directory fails the
+      // same way, for both settings; see analyze_path().  Spindle skips a failing entry and goes
+      // on to the next one, so it is only fatal when no other entry works.
+      // A kept entry that does not exist yet is created by Spindle; say so.
+      if (!check_python) {
+         for (size_t i = 0; i < path_list.size(); i++) {
+            if (std::find(good_paths.begin(), good_paths.end(), path_list[i]) == good_paths.end())
+               continue;
+            for (const auto& warning : analyses[i].warnings) {
+               if (warning == "Directory has the setgid bit set")
+                  comments.push_back("WARNING: Kept " + path_list[i] + ", but it is in a setgid directory, "
+                                     "which makes Spindle fail at run time (a known Spindle bug, not a "
+                                     "problem with this path).  Use a directory without the setgid bit");
+               else if (warning == "Path does not exist (will be created by Spindle)")
+                  comments.push_back("NOTE: " + path_list[i] + " does not exist; Spindle will create it");
+            }
+         }
+      }
+
       if (config_id == confCommPaths) {
          for (const auto& p : good_paths) {
             if (p.find(' ') != std::string::npos)
@@ -1782,6 +1835,7 @@ static void generate_default_config(const ConfigMap& confmap,
 
       print_path_variable("local-prefix", output_value, comments);
    }
+   return true;
 }
 
 static void print_version()
@@ -2078,13 +2132,16 @@ int main(int argc, char *argv[])
    }
 
    // Only rank 0 generates and prints output
+   int exit_status = 0;
    if (mpi_rank == 0) {
-      // Generate config to stdout
-      generate_default_config(confmap, mounts, header_warnings, mpi_rank, mpi_size);
+      // Generate config to stdout.  Exit status 255 if it had to report CRITICAL (no usable
+      // commpaths/cachepaths); every other outcome, warnings included, is 0.
+      if (!generate_default_config(confmap, mounts, header_warnings, mpi_rank, mpi_size))
+         exit_status = 255;
    }
 
    if (is_mpi_job) {
       MPI_Finalize();
    }
-   return 0;
+   return exit_status;
 }

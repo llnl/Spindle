@@ -38,6 +38,7 @@ in_list() { case ":$2:" in *":$1:"*) return 0;; *) return 1;; esac; }
 # $WORK/local is a local filesystem.  $WORK itself is NOT in the table, so $WORK/unmounted is
 # under no known mount.
 mkdir -p "$WORK/local/ok" "$WORK/local/ro" "$WORK/unmounted" "$WORK/home/.spindle"
+chmod -R g-s "$WORK"   # a setgid TMPDIR would make every path below trigger the setgid warning
 chmod 555 "$WORK/local/ro"
 cat > "$WORK/mounts" <<MOUNTS
 local-disk $WORK/local xfs rw 0 0
