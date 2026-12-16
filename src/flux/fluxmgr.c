@@ -23,8 +23,10 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include <flux/hostlist.h>
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static flux_t *flux_handle;
 
@@ -114,19 +116,49 @@ int fluxmgr_is_headnode()
    return (rank == 0) ? 1 : 0;
 }
 
+/* Wait for a session write until deadline.  Returns -1 if it timed out. */
+static int wait_for_kvs_write(flux_future_t *fresult, const struct timespec *deadline, int timelimit)
+{
+   struct timespec now;
+   double remaining;
+
+   clock_gettime(CLOCK_MONOTONIC, &now);
+   remaining = (double) (deadline->tv_sec - now.tv_sec) + (double) (deadline->tv_nsec - now.tv_nsec) / 1e9;
+   /* A negative timeout would wait without a limit. */
+   if (remaining < 0.)
+      remaining = 0.;
+   if (flux_future_wait_for(fresult, remaining) == -1 && errno == ETIMEDOUT) {
+      spindle_debug_printf(1, "ERROR: Timed out after %d seconds writing Spindle session info to the Flux KVS\n", timelimit);
+      fprintf(stderr, "Timed out after %d seconds writing Spindle session info to the Flux KVS\n", timelimit);
+      return -1;
+   }
+   return 0;
+}
+
 int fluxmgr_add_to_kvs(const char *daemon_args, const char *bootstrap_args, const char *default_session)
 {
    flux_future_t *fresult;
    flux_kvs_txn_t *kvs_transaction;
    int result, error;
+   int timelimit = fluxmgr_startup_timelimit();
+   double limit = (double) timelimit;
+   struct timespec deadline;
    
-   if (spindle_flux_test_fault_point("kvs-put"))
+   if (spindle_flux_test_fails("kvs-put"))
       return -1;
 
    spindle_debug_printf(2, "Creating kvs spindle namespace\n");
-   fresult = flux_kvs_namespace_create(flux_handle, SPINDLE_KVS_NAMESPACE, FLUX_USERID_UNKNOWN, 0);
+   fresult = spindle_flux_test_stalled_future(flux_handle, "kvs-put", &limit);
+   clock_gettime(CLOCK_MONOTONIC, &deadline);
+   deadline.tv_sec += (time_t) limit;
+   if (!fresult)
+      fresult = flux_kvs_namespace_create(flux_handle, SPINDLE_KVS_NAMESPACE, FLUX_USERID_UNKNOWN, 0);
    if (!fresult) {
       spindle_debug_printf(1, "ERROR: Failed to create flux kvs namespace spindle\n");
+      return -1;
+   }
+   if (wait_for_kvs_write(fresult, &deadline, timelimit) == -1) {
+      flux_future_destroy(fresult);
       return -1;
    }
    result = flux_future_get(fresult, NULL);
@@ -175,6 +207,10 @@ int fluxmgr_add_to_kvs(const char *daemon_args, const char *bootstrap_args, cons
    fresult = flux_kvs_commit(flux_handle, SPINDLE_KVS_NAMESPACE, 0, kvs_transaction);
    if (!fresult) {
       spindle_debug_printf(1, "ERROR: Could not commit new keys to spindle kvs\n");
+      return -1;
+   }
+   if (wait_for_kvs_write(fresult, &deadline, timelimit) == -1) {
+      flux_future_destroy(fresult);
       return -1;
    }
    result = flux_future_get(fresult, NULL);
