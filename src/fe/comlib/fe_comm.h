@@ -28,11 +28,27 @@ int ldcs_audit_server_fe_md_open(char **hostlist, int numhosts, unsigned int por
                                  unique_id_t unique_id, void **data);
 int ldcs_audit_server_fe_md_close(void *data);
 int ldcs_audit_server_fe_md_waitfor_close();
-int ldcs_audit_server_fe_md_waitfor_alive(int timeout_seconds);
+int ldcs_audit_server_fe_md_waitfor_alive();
+int ldcs_audit_server_fe_md_waitfor_preload();
 int ldcs_audit_server_fe_broadcast(ldcs_message_t *msg, void *data);
+
+/* Record an error message for spindleInitFE. Accepts printf-style format specifiers */
+void spindle_fe_store_init_error(const char *format, ...);
+
+/* Record an error message for spindleInitFE listing the servers that failed to start. */
+struct cobo_failure;
+void spindle_fe_set_init_error_failures(const struct cobo_failure *failures, int count, char **hostlist);
 
 #if defined(__cplusplus)
 }
 #endif
+
+/* Record an error message for spindleInitFE and also record error in debug log.
+ * This is a macro so that the err_printf will retain the original source location */
+#define spindle_fe_set_init_error(FMT, ...)                     \
+   do {                                                         \
+      spindle_fe_store_init_error(FMT, ## __VA_ARGS__);         \
+      err_printf(FMT "\n", ## __VA_ARGS__);                     \
+   } while (0)
 
 #endif

@@ -376,6 +376,21 @@ static int forward_environment_to_slurmstepd(spank_t spank)
       free(envVal);
    }
 
+   {
+      static const char *passthrough[] = {
+         "COBO_CONNECT_TIMELIMIT", "SPINDLE_TEST_BE_EXIT", "SPINDLE_TEST_BE_EXIT_HOSTS",
+         "SPINDLE_TEST_BE_STALL", "SPINDLE_TEST_BE_STALL_SECS", "SPINDLE_TEST_BE_FAULT_PHASE", NULL
+      };
+      int i;
+      for (i = 0; passthrough[i]; i++) {
+         envVal = readSpankEnv(spank, passthrough[i]);
+         if (envVal) {
+            setenv(passthrough[i], envVal, 1);
+            free(envVal);
+         }
+      }
+   }
+
    return 0;
 }
 
@@ -1294,7 +1309,8 @@ static int launchFE(char **hostlist, spindle_args_t *params)
    sdprintf(1, "Initializing FE on pid %d with unique_id %lu\n", (int) getpid(), params->unique_id);
    result = spindleInitFE((const char **) hostlist, params);
    if (result == -1) {
-      sdprintf(1, "ERROR: Could not launch FE.  Spindle will likely hang.\n");
+      const char *reason = spindleGetInitFEError();
+      sdprintf(1, "ERROR: Could not launch FE: %s.  Spindle will likely hang.\n", reason ? reason : "unknown error");
       exit(-1);
    }
 

@@ -179,6 +179,10 @@ typedef struct {
 SPINDLE_EXPORT int spindleInitFE(const char **hosts, spindle_args_t *params);
 SPINDLE_EXPORT int spindleCloseFE(spindle_args_t *params);
 
+/* Returns the reason the last call to spindleInitFE failed, or NULL if it
+   did not fail.  The string is valid until the next call to spindleInitFE. */
+SPINDLE_EXPORT const char *spindleGetInitFEError(void);
+
 /* Optional call that blocks the FE thread until spindle servers indicate ready to exit.
    Mixing this with OPT_PERSIST could hang spindle */
 SPINDLE_EXPORT int spindleWaitForCloseFE(spindle_args_t *params);

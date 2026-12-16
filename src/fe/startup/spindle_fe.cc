@@ -26,6 +26,8 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 #include "config_mgr.h"
 
 #include <string>
+#include <cstdarg>
+#include <cstdio>
 #include <cassert>
 #include <pwd.h>
 #include <stdlib.h>
@@ -41,8 +43,6 @@ static const char *logging_file = NULL;
 #endif
 static const char spindle_bootstrap[] = LIBEXECDIR "/spindle_bootstrap";
 static bool sendAndWaitForAlive();
-
-#define STARTUP_TIMEOUT 60
 
 using namespace std;
 
@@ -308,6 +308,46 @@ int fillInSpindleArgsCmdlineFE(spindle_args_t *params, unsigned int options, int
 }
 
 static void *md_data_ptr;
+static string init_error;
+
+void spindle_fe_store_init_error(const char *format, ...)
+{
+   char buffer[4096];
+   va_list ap;
+   va_start(ap, format);
+   vsnprintf(buffer, sizeof(buffer), format, ap);
+   va_end(ap);
+   init_error = buffer;
+}
+
+const char *spindleGetInitFEError()
+{
+   return init_error.empty() ? NULL : init_error.c_str();
+}
+
+void spindle_fe_set_init_error_failures(const cobo_failure_t *failures, int count, char **hostlist)
+{
+   const int max_lines = 10;
+   stringstream ss;
+   ss << "Spindle servers failed to start:";
+   for (int i = 0; i < count && i < max_lines; i++) {
+      const char *reason;
+      switch (failures[i].code) {
+         case COBO_STATUS_UNREACHABLE: reason = "could not be reached"; break;
+         case COBO_STATUS_CLOSED: reason = "exited during startup"; break;
+         case COBO_STATUS_TIMEOUT:
+            reason = "did not report before timeout";
+            break;
+         default: reason = "unknown failure"; break;
+      }
+      ss << "\n  " << hostlist[failures[i].rank] << " (rank " << failures[i].rank << "): " << reason;
+   }
+   if (count > max_lines)
+      ss << "\n  (" << (count - max_lines) << " additional failures omitted)";
+
+   spindle_fe_store_init_error("%s", ss.str().c_str());
+   err_printf("%s\n", ss.str().c_str());
+}
 
 static void printFlag(opt_t &opts, opt_t flag, const char *str, stringstream &ss)
 {
@@ -369,6 +409,7 @@ static void printSpindleFlags(opt_t opts) {
 
 int spindleInitFE(const char **hosts, spindle_args_t *params)
 {
+   init_error.clear();
    if (params->opts & OPT_OFF)
       return 0;
    
@@ -387,6 +428,7 @@ int spindleInitFE(const char **hosts, spindle_args_t *params)
       preload_msg = parsePreloadFile(preload_file);
       if (!preload_msg) {
          fprintf(stderr, "Failed to parse preload file %s\n", preload_file.c_str());
+         spindle_fe_set_init_error("failed to parse preload file %s", preload_file.c_str());
          return -1;
       }
    }
@@ -413,9 +455,12 @@ int spindleInitFE(const char **hosts, spindle_args_t *params)
                 params->bundle_cachesize_kb, params->crash_log);
    printSpindleFlags(params->opts);
    debug_printf("Starting FE servers with hostlist of size %u on port %u\n", hosts_size, params->port);
-   ldcs_audit_server_fe_md_open(const_cast<char **>(hosts), hosts_size, 
-                                params->port, params->num_ports, params->unique_id,
-                                &md_data_ptr);
+   if (ldcs_audit_server_fe_md_open(const_cast<char **>(hosts), hosts_size,
+                                    params->port, params->num_ports, params->unique_id,
+                                    &md_data_ptr) == -1) {
+      err_printf("Could not start the Spindle server tree\n");
+      goto fail;
+   }
 
    /* Broadcast parameters */
    debug_printf("Sending parameters to servers\n");
@@ -426,20 +471,44 @@ int spindleInitFE(const char **hosts, spindle_args_t *params)
    msg.header.type = LDCS_MSG_SETTINGS;
    msg.header.len = param_buffer_size;
    msg.data = static_cast<char *>(param_buffer);
-   ldcs_audit_server_fe_broadcast(&msg, md_data_ptr);
+   int result;
+   result = ldcs_audit_server_fe_broadcast(&msg, md_data_ptr);
    free(param_buffer);
+   if (result == -1) {
+      spindle_fe_set_init_error("could not send settings to the Spindle servers");
+      goto fail;
+   }
+
+   /* Wait for servers to indicate startup */
+   if (!sendAndWaitForAlive()) {
+      spindle_fe_set_init_error("Spindle servers did not report ready");
+      goto fail;
+   }
 
    /* Broadcast preload contents */
    if (preload_msg) {
       debug_printf("Sending message with preload information\n");
-      ldcs_audit_server_fe_broadcast(preload_msg, md_data_ptr);
+      result = ldcs_audit_server_fe_broadcast(preload_msg, md_data_ptr);
       cleanPreloadMsg(preload_msg);
+      if (result == -1) {
+         spindle_fe_set_init_error("could not send the preload list to the Spindle servers");
+         return -1;
+      }
+
+      /* The root server accepts no client connections while it reads the
+       * preload files, so the job must not start until it is done. */
+      if (ldcs_audit_server_fe_md_waitfor_preload() == -1) {
+         spindle_fe_set_init_error("Spindle servers did not finish the preload");
+         return -1;
+      }
    }
 
-   /* Wait for servers to indicate startup */
-   sendAndWaitForAlive();
+   return 0;
 
-   return 0;   
+ fail:
+   if (preload_msg)
+      cleanPreloadMsg(preload_msg);
+   return -1;
 }
 
 int spindleWaitForCloseFE(spindle_args_t *params)
@@ -508,7 +577,7 @@ static bool sendAndWaitForAlive()
       return false;
    }
 
-   result = ldcs_audit_server_fe_md_waitfor_alive(STARTUP_TIMEOUT);
+   result = ldcs_audit_server_fe_md_waitfor_alive();
    if (result == -1) {
       debug_printf("Failure waiting for alive message\n");
       return false;

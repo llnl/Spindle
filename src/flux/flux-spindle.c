@@ -34,6 +34,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 
 #include "spindle_launch.h"
 #include "fluxmgr.h"
+#include "flux_fault_inject.h"
 #include "parseloc.h"
 
 #define debug_printf(PRIORITY, FORMAT, ...)                         \
@@ -74,6 +75,7 @@ struct spindle_ctx {
     flux_jobid_t id;         /* jobid                                     */
 
     char **hosts;            /* Hostlist from R expanded to array         */
+    flux_watcher_t *init_timer; /* Time limit for shell.init on rank 0    */
 };
 
 /* Free a malloc'd array of malloc'd char *
@@ -88,14 +90,23 @@ static void free_argv (char **argv)
     }
 }
 
-static int spindle_in_session_mode(flux_t *flux_handle, int *argc, char ***argv)
+/* fault_point selects the test fault point for this lookup. */
+static int spindle_in_session_mode(flux_t *flux_handle, const char *fault_point, int *argc, char ***argv)
 {
    char *bootstrap_str = NULL;
    int result;
    int spaces, i;
    char *s;
 
-   result = fluxmgr_get_bootstrap(flux_handle, (argc && argv) ? &bootstrap_str : NULL);
+   result = fluxmgr_get_bootstrap(flux_handle, fault_point, (argc && argv) ? &bootstrap_str : NULL);
+   if (result == -3) {
+      char host[256] = "";
+      gethostname(host, sizeof(host));
+      host[sizeof(host) - 1] = '\0';
+      err_printf(1, "Timed out after %d seconds reading Spindle session info from the Flux KVS on %s\n",
+                 fluxmgr_startup_timelimit(), host);
+      return -1;
+   }
    if (result == -1) {
       err_printf(1, "Could not get bootstrap args from flux\n");
       return -1;
@@ -239,6 +250,7 @@ static void spindle_ctx_destroy (struct spindle_ctx *ctx)
 {
     if (ctx) {
         int saved_errno = errno;
+        flux_watcher_destroy (ctx->init_timer);
         free_argv (ctx->argv);
         free_argv (ctx->hosts);
         free (ctx);
@@ -312,10 +324,31 @@ static void run_spindle_frontend (struct spindle_ctx *ctx)
       return;
    }
 
-   /* Blocks untile backends connect */
-   if (spindleInitFE ((const char **) ctx->hosts, &ctx->params) < 0)
-      err_printf(1, "spindleInitFE error\n");
+   /* Blocks until backends connect */
+   if (spindleInitFE ((const char **) ctx->hosts, &ctx->params) < 0) {
+      const char *reason = spindleGetInitFEError();
+      err_printf(1, "spindleInitFE error: %s\n", reason ? reason : "unknown error");
+   }
    debug_printf(2, "started spindle frontend\n");
+}
+
+/*  Rank 0 received no usable shell.init event, so no server or frontend
+ *  was started. */
+static void shell_init_timeout (flux_reactor_t *r,
+                                flux_watcher_t *w,
+                                int revents,
+                                void *arg)
+{
+    (void)r;
+    (void)w;
+    (void)revents;
+    (void)arg;
+    char host[256] = "";
+
+    gethostname (host, sizeof (host));
+    host[sizeof (host) - 1] = '\0';
+    err_printf(1, "Timed out after %d seconds waiting for the shell.init event on %s\n",
+               fluxmgr_ready_timelimit (), host);
 }
 
 /*  Callback for watching the exec eventlog
@@ -339,7 +372,8 @@ static void wait_for_shell_init (flux_future_t *f, void *arg)
     if (!(o = json_loads (event, 0, NULL))
             || json_unpack (o, "{s:s}", "name", &name) < 0)
         errno_printf_and_die(1, "failed to get event name\n");
-    if (strcmp (name, "shell.init") == 0) {
+    if (strcmp (name, "shell.init") == 0
+        && !spindle_flux_test_fault_point("event")) {
         rc = json_unpack (o,
                 "{s:{s:i s:i}}",
                 "context",
@@ -352,6 +386,8 @@ static void wait_for_shell_init (flux_future_t *f, void *arg)
         return;
     }
     flux_future_destroy (f);
+    /* We've successfully gotten shell.init and so can stop the timeout timer */
+    flux_watcher_stop (ctx->init_timer);
 
     /*  Now that port and num_ports are obtained from rank 0, start
      *   the backends and frontend on rank 0
@@ -598,6 +634,24 @@ static int sp_init (flux_plugin_t *p,
     else
        unsetenv("SPINDLE_NO_CRASH_DEDUP");
 
+    /*  Pass through the startup time limit and testsuite fault injection */
+    {
+       static const char *passthrough[] = {
+          "COBO_CONNECT_TIMELIMIT", "SPINDLE_TEST_BE_EXIT", "SPINDLE_TEST_BE_EXIT_HOSTS",
+          "SPINDLE_TEST_BE_STALL", "SPINDLE_TEST_BE_STALL_SECS", "SPINDLE_TEST_BE_FAULT_PHASE",
+          "SPINDLE_TEST_FLUX_STALL", "SPINDLE_TEST_FLUX_FAIL", "SPINDLE_TEST_FLUX_HOSTS",
+          "SPINDLE_TEST_FLUX_STALL_SECS", "SPINDLE_READY_TIMELIMIT", NULL
+       };
+       const char *val;
+       int j;
+       for (j = 0; passthrough[j]; j++) {
+          if ((val = flux_shell_getenv(shell, passthrough[j])))
+             setenv(passthrough[j], val, 1);
+          else
+             unsetenv(passthrough[j]);
+       }
+    }
+
     debug_printf(1, "initializing spindle flux plugin\n");
 
     /*  Spindle requires that TMPDIR is set. Propagate TMPDIR from job
@@ -641,7 +695,7 @@ static int sp_init (flux_plugin_t *p,
         logerrno_printf_and_return(1, "failed to create spindle ctx\n");
     }
 
-    rc = spindle_in_session_mode(h, NULL, NULL);
+    rc = spindle_in_session_mode(h, "kvs-init", NULL, NULL);
     if (rc == -1) {
        logerrno_printf_and_return(1, "failed to read session info from flux\n");
        spindle_ctx_destroy(ctx);
@@ -708,6 +762,19 @@ static int sp_init (flux_plugin_t *p,
         || flux_future_then (f, -1., wait_for_shell_init, ctx) < 0)
         shell_die (1, "flux_job_event_watch");
 
+    if (shell_rank == 0) {
+        /* Start timer to handle shell.init not being received on time  */ 
+        flux_reactor_t *r = flux_get_reactor (h);
+        flux_reactor_now_update (r);
+        if (!(ctx->init_timer = flux_timer_watcher_create (r,
+                                  (double) fluxmgr_ready_timelimit (),
+                                  0.,
+                                  shell_init_timeout,
+                                  ctx)))
+            shell_die (1, "flux_timer_watcher_create");
+        flux_watcher_start (ctx->init_timer);
+    }
+
     /*  Return control to job shell */
     return 0;
 }
@@ -746,7 +813,7 @@ static int sp_task (flux_plugin_t *p,
     flux_shell_task_t *task = flux_shell_current_task (shell);
     flux_cmd_t *cmd = flux_shell_task_cmd (task);
 
-    session_mode = spindle_in_session_mode(h, &bootstrap_argc, &bootstrap_argv);
+    session_mode = spindle_in_session_mode(h, "kvs-task", &bootstrap_argc, &bootstrap_argv);
     if (session_mode == -1) {
        logerrno_printf_and_return(1, "Failed to lookup whether we're in session mode\n");
        return -1;
@@ -774,7 +841,7 @@ static int sp_task (flux_plugin_t *p,
 }
 
 /*  Shell exit handler.
- *  Close the frontend on rank 0. All ranks terminate the backend.
+ *  Close the frontend on rank 0.
  */
 static int sp_exit (flux_plugin_t *p,
                     const char *topic,
@@ -791,12 +858,13 @@ static int sp_exit (flux_plugin_t *p,
     struct spindle_ctx *ctx = flux_plugin_aux_get (p, "spindle");
     if (!spindle_is_enabled(ctx))
        return 0;
-    if (spindle_in_session_mode(h, NULL, NULL) > 0)
+    if (ctx && ctx->shell_rank != 0)
+       return 0;
+    if (spindle_in_session_mode(h, "kvs-exit", NULL, NULL) > 0)
        return 0;
     if (ctx && ctx->params.opts & OPT_OFF)
        return 0;
-    if (ctx && ctx->shell_rank == 0)
-        spindleCloseFE (&ctx->params);
+    spindleCloseFE (&ctx->params);
     return 0;
 }
 

@@ -103,7 +103,8 @@ int run_fe(int argc, char **argv)
    spindle_debug_printf(1, "Running spindleInitFE\n");
    result = spindleInitFE((const char **) hosts, &params);
    if (result == -1) {
-      spindle_debug_printf(1, "ERROR: Failure under spindleInitFE\n");
+      const char *reason = spindleGetInitFEError();
+      spindle_debug_printf(1, "ERROR: Failure under spindleInitFE: %s\n", reason ? reason : "unknown error");
       return -1;
    }
 
