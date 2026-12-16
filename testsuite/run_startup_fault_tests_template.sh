@@ -85,6 +85,8 @@ FLUX_CASES_TABLE=(
  'kvs-stall-init     ; SPINDLE_TEST_FLUX_STALL=kvs-init SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ; reading Spindle session info from the Flux KVS on @LAST_HOST@'
  'kvs-stall-init-all ; SPINDLE_TEST_FLUX_STALL=kvs-init                                                                                   ; failure ; reading Spindle session info from the Flux KVS on'
  'kvs-stall-task     ; SPINDLE_TEST_FLUX_STALL=kvs-task SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; failure ; reading Spindle session info from the Flux KVS on @LAST_HOST@'
+ 'kvs-stall-exit     ; SPINDLE_TEST_FLUX_STALL=kvs-exit SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@                                              ; failure ; reading Spindle session info from the Flux KVS on @FIRST_HOST@'
+ 'kvs-exit-last      ; SPINDLE_TEST_FLUX_STALL=kvs-exit SPINDLE_TEST_FLUX_HOSTS=@LAST_HOST@                                               ; success ;'
  'event-drop-first   ; SPINDLE_TEST_FLUX_FAIL=event SPINDLE_TEST_FLUX_HOSTS=@FIRST_HOST@                                                  ; failure ; waiting for the shell.init event on @FIRST_HOST@'
  'baseline-end       ;                                                                                                                    ; success ;'
 )

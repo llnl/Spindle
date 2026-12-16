@@ -841,7 +841,7 @@ static int sp_task (flux_plugin_t *p,
 }
 
 /*  Shell exit handler.
- *  Close the frontend on rank 0. All ranks terminate the backend.
+ *  Close the frontend on rank 0.
  */
 static int sp_exit (flux_plugin_t *p,
                     const char *topic,
@@ -858,12 +858,13 @@ static int sp_exit (flux_plugin_t *p,
     struct spindle_ctx *ctx = flux_plugin_aux_get (p, "spindle");
     if (!spindle_is_enabled(ctx))
        return 0;
+    if (ctx && ctx->shell_rank != 0)
+       return 0;
     if (spindle_in_session_mode(h, "kvs-exit", NULL, NULL) > 0)
        return 0;
     if (ctx && ctx->params.opts & OPT_OFF)
        return 0;
-    if (ctx && ctx->shell_rank == 0)
-        spindleCloseFE (&ctx->params);
+    spindleCloseFE (&ctx->params);
     return 0;
 }
 
