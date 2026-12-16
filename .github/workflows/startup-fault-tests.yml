@@ -126,6 +126,10 @@ jobs:
         run: |
           docker exec node-1 bash -c 'cd Spindle-build/testsuite && flux alloc --nodes=${workers} ./run_startup_fault_tests.sh --launcher=flux --nodes=${workers} --session'
 
+      - name: Run spindle-flux-ubuntu plugin startup fault tests
+        run: |
+          docker exec node-1 bash -c 'cd Spindle-build/testsuite && flux alloc --nodes=${workers} ./run_startup_fault_tests.sh --launcher=flux --nodes=${workers} --flux-plugin'
+
       - name: Bring spindle-flux-ubuntu down
         if: ${{ always() }}
         continue-on-error: true

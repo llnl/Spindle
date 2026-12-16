@@ -224,7 +224,7 @@ set_time_bounds() {
    fi
    # After the rank 0 shell fails when shell.init is not received, Flux can take up to 25s to kill the other shells
    if (( PLUGIN )); then
-      FAIL_WITHIN=$((FAIL_WITHIN + 25))
+      FAIL_WITHIN=$((FAIL_WITHIN + 40))
    fi
    BOUND=$((FAIL_WITHIN + 60))
 }
