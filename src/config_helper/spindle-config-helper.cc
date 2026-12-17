@@ -36,9 +36,11 @@ Principles that explain most of the code:
      comment naming the path and the reason.  Severity: a NOTE for something the user never asked
      for (a compiled-in default, a discovered Python path); a WARNING for something the user did
      ask for; CRITICAL only when no usable configuration can be produced.
-   * Unknown is not the same as bad.  A path under no known mount is kept, with a warning.  Note
-     that the converse is also true and is a known weakness: a filesystem TYPE the helper has
-     never heard of is treated as local (see is_remote_filesystem()).
+   * Local must be proven.  Each mount is Local, Remote or Unproven (classify_filesystem()).
+     commpaths, cachepaths and local-prefix take only Local; a path under an Unproven filesystem
+     or under no known mount is left out and the reason is given.  This costs performance, not
+     correctness.  One exception, the root overlay rule (apply_root_overlay_rule()), is announced
+     with a WARNING.
    * Test hooks.  SPINDLE_CONFIG_HELPER_MOUNTS and SPINDLE_CONFIG_HELPER_ROOT replace /proc/mounts
      and "/" so the regression tests (src/config_helper/tests) can describe machines they do not
      run on.  They are not for users.
@@ -69,36 +71,63 @@ KNOWN SPINDLE BUGS / KNOWN LIMITATIONS sections list what the helper cannot fix 
 #include <errno.h>
 #include <mpi.h>
 
+// What we can prove about a mounted filesystem.  Spindle's caches and sockets must be node-local,
+// so a filesystem is usable only if it is PROVEN local; "not known to be remote" is not enough.
+//   Local    - a type that is always node-local (ext4, xfs, tmpfs, ...), or a root overlay that
+//              the rule in parse_mounts() accepts.
+//   Remote   - a type that is always network-backed (nfs, lustre, dvs, ...).
+//   Unproven - anything else (overlay, fuse, squashfs, types never heard of).  It might be local;
+//              we cannot show it.  Treating it as unusable costs performance, never correctness.
+enum FsClass { FS_LOCAL, FS_REMOTE, FS_UNPROVEN };
+
 struct MountPoint {
    std::string path;
    std::string fstype;
-   bool is_remote;
+   std::string options;          // mount options, as in /proc/mounts
+   FsClass cls;
+   bool assumed_local;           // Local only because of the root-overlay rule
    uint64_t avail_gb;
 
    MountPoint(const std::string& p, const std::string& fs)
-      : path(p), fstype(fs), is_remote(false), avail_gb(0) {}
+      : path(p), fstype(fs), cls(FS_UNPROVEN), assumed_local(false), avail_gb(0) {}
+   bool is_local() const { return cls == FS_LOCAL; }
 };
 
-static bool is_remote_filesystem(const std::string& fstype)
+// Wording for a filesystem that is not usable, shared by every message that names one.
+// "a remote nfs filesystem" / "an overlay filesystem that is not shown to be node-local".
+static std::string nonlocal_phrase(const MountPoint& mp)
 {
+   if (mp.cls == FS_REMOTE)
+      return "a remote " + mp.fstype + " filesystem";
+   return "a " + mp.fstype + " filesystem that is not shown to be node-local";
+}
+
+static FsClass classify_filesystem(const std::string& fstype)
+{
+   // Always node-local.
+   static const char* local_types[] = {
+      "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "tmpfs", "ramfs", nullptr
+   };
+   // Always network-backed.  "fuse.<one of these>" is remote too (prefix match: fuse.nfs4 etc.).
    static const char* remote_types[] = {
-      "nfs", "nfs4", "lustre", "gpfs", "panfs",
-      "ceph", "glusterfs", "afs", "smbfs", "cifs",
-      "overlay",  // NOTE: contradicted by parse_mounts(), which forces overlay to LOCAL (container
-                  // backing storage) after this function has said "remote", and by the local-prefix
-                  // text, which says overlays are assumed non-local.  Which is intended is undecided.
+      "nfs", "nfs4", "lustre", "gpfs", "panfs", "ceph", "glusterfs", "afs", "smbfs", "cifs",
+      "dvs",
       nullptr
    };
 
-   // Only these types are remote; EVERYTHING else, including types never heard of (dvs, cvmfs, ...),
-   // is reported as local.  A fail-safe list of known-LOCAL types would be safer; undecided.
+   for (int i = 0; local_types[i]; i++)
+      if (fstype == local_types[i])
+         return FS_LOCAL;
+
    for (int i = 0; remote_types[i]; i++) {
       if (fstype == remote_types[i] ||
           fstype.find(std::string("fuse.") + remote_types[i]) == 0) {
-         return true;
+         return FS_REMOTE;
       }
    }
-   return false;
+
+   // Everything else, including overlay, fuse*, squashfs, 9p, cvmfs and types never heard of.
+   return FS_UNPROVEN;
 }
 
 // Is path in /proc, /sys or /dev (other than /dev/shm)?  Such paths are not real storage, so
@@ -125,6 +154,9 @@ static bool should_ignore_mount(const std::string& path, const std::string& fsty
    if (fstype == "proc" || fstype == "sysfs" || fstype == "devtmpfs" ||
        fstype == "devpts" || fstype == "securityfs" || fstype == "pstore" ||
        fstype == "autofs" || fstype == "mqueue" || fstype == "hugetlbfs" ||
+       fstype == "tracefs" || fstype == "debugfs" || fstype == "configfs" ||
+       fstype == "fusectl" || fstype == "efivarfs" || fstype == "binfmt_misc" ||
+       fstype == "rpc_pipefs" || fstype == "selinuxfs" ||
        fstype.find("cgroup") == 0 || fstype.find("bpf") == 0) {
       return true;
    }
@@ -171,6 +203,51 @@ static std::string decode_mount_field(const std::string& field)
    return out;
 }
 
+// The root overlay rule.  Diskless compute nodes (rzadams, tuolumne, Frontier) mount "/" as an
+// overlay whose lower layer is the boot image (lowerdir=/sysroot or /root_ro) and whose upper
+// layer is node-local RAM (upperdir=/overlay/rw on a tmpfs).  The lower layer is not visible
+// from inside the running system, so it cannot be classified; refusing it would leave every
+// directory that has no mount of its own (/usr/lib64, /bin, /etc, ...) out of local-prefix.
+// So: an overlay mounted at "/" whose upper layer is on a Local filesystem is ASSUMED local, and
+// the output says so with a WARNING (see generate_default_config()).  Any other overlay stays
+// Unproven.  Known risk: a node that mounts its root image over NFS and uses a tmpfs upper layer
+// would be misjudged as local; the output is user-editable.
+static void apply_root_overlay_rule(std::vector<MountPoint>& mounts)
+{
+   for (auto& mp : mounts) {
+      if (mp.path != "/" || mp.fstype != "overlay" || mp.cls == FS_LOCAL)
+         continue;
+
+      size_t pos = mp.options.find("upperdir=");
+      if (pos == std::string::npos)
+         continue;
+      pos += 9;
+      size_t end = mp.options.find(',', pos);
+      std::string upper = mp.options.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+      upper = decode_mount_field(upper);
+
+      // The mount covering the upper layer, other than this overlay itself.  (Mounts are sorted
+      // longest-first, so the first match is the most specific.)
+      const MountPoint *cover = nullptr;
+      for (const auto& other : mounts) {
+         if (&other == &mp)
+            continue;
+         std::string prefix = other.path;
+         if (prefix.empty() || prefix.back() != '/')
+            prefix += '/';
+         if (upper == other.path || upper.compare(0, prefix.size(), prefix) == 0) {
+            cover = &other;
+            break;
+         }
+      }
+      if (cover && cover->cls == FS_LOCAL) {
+         mp.cls = FS_LOCAL;
+         mp.assumed_local = true;
+         mp.avail_gb = get_available_gb(mp.path);
+      }
+   }
+}
+
 static std::vector<MountPoint> parse_mounts()
 {
    std::vector<MountPoint> mounts;
@@ -211,15 +288,10 @@ static std::vector<MountPoint> parse_mounts()
       seen_paths.insert(path);
 
       MountPoint mp(path, fstype);
+      mp.options = options;
+      mp.cls = classify_filesystem(fstype);
 
-      // Overlay filesystems are typically local (container backing storage)
-      if (fstype == "overlay") {
-         mp.is_remote = false;
-      } else {
-         mp.is_remote = is_remote_filesystem(fstype);
-      }
-
-      if (!mp.is_remote) {
+      if (mp.cls == FS_LOCAL) {
          mp.avail_gb = get_available_gb(path);
 
          // Skip local mounts with < 1GB available: too small to hold Spindle's cache.  A side
@@ -243,6 +315,8 @@ static std::vector<MountPoint> parse_mounts()
              [](const MountPoint& a, const MountPoint& b) {
                 return a.path.length() > b.path.length();
              });
+
+   apply_root_overlay_rule(mounts);
 
    return mounts;
 }
@@ -593,8 +667,13 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
          return analysis;
       }
 
-      if (analysis.mount->is_remote) {
+      if (analysis.mount->cls == FS_REMOTE) {
          analysis.warnings.push_back("Path is on REMOTE filesystem (" + analysis.mount->fstype + ")");
+         return analysis;
+      }
+
+      if (analysis.mount->cls == FS_UNPROVEN) {
+         analysis.warnings.push_back("Cannot show the filesystem is node-local (" + analysis.mount->fstype + ")");
          return analysis;
       }
    }
@@ -666,8 +745,12 @@ static bool validate_tmpdir_path(const std::string& path,
       return false;
    }
 
-   if (mp->is_remote) {
+   if (mp->cls == FS_REMOTE) {
       error_msg = "Path is on REMOTE filesystem (" + mp->fstype + "): " + path;
+      return false;
+   }
+   if (mp->cls == FS_UNPROVEN) {
+      error_msg = "Cannot show the filesystem is node-local (" + mp->fstype + "): " + path;
       return false;
    }
 
@@ -1016,7 +1099,7 @@ static std::vector<std::string> deduplicate_paths(const std::vector<std::string>
 static const MountPoint* find_remote_mount_under(const std::string& prefix, const std::vector<MountPoint>& mounts)
 {
    const MountPoint* covering = find_mount_for_path(prefix, mounts);
-   if (covering && covering->is_remote) {
+   if (covering && !covering->is_local()) {
       return covering;
    }
 
@@ -1026,9 +1109,9 @@ static const MountPoint* find_remote_mount_under(const std::string& prefix, cons
    }
 
    for (const auto& mp : mounts) {
-      if (!mp.is_remote) continue;
+      if (mp.is_local()) continue;
 
-      // Check if this remote mount is under prefix
+      // Check if this non-local mount is under prefix
       if (mp.path == prefix || mp.path.find(prefix_slash) == 0) {
          return &mp;
       }
@@ -1382,6 +1465,14 @@ static bool generate_default_config(const ConfigMap& confmap,
 
    // SSH test results already collected in header_warnings (done in main before calling this function)
 
+   // The root overlay rule (see apply_root_overlay_rule()) is an assumption; say so.
+   for (const auto& mp : mounts) {
+      if (mp.assumed_local)
+         header_warnings.push_back("WARNING:  The root filesystem is an overlay whose lower layer is not visible; "
+                                   "assuming it is node-local because its upper layer is on a local " +
+                                   std::string("filesystem.  Edit the output if this node mounts its root over a network."));
+   }
+
    // Header
    print_config_header(header_warnings);
 
@@ -1543,6 +1634,8 @@ static bool generate_default_config(const ConfigMap& confmap,
             for (const auto& warning : analyses[i].warnings) {
                if (warning.find("parent directory is not writable") != std::string::npos ||
                    warning == "Path exists but is not writable" ||
+                   warning == "Cannot determine filesystem type" ||
+                   warning.find("Cannot show the filesystem is node-local") != std::string::npos ||
                    warning.find("REMOTE filesystem") != std::string::npos) {
                   has_critical_issues = true;
                   reason = warning;
@@ -1604,21 +1697,6 @@ static bool generate_default_config(const ConfigMap& confmap,
       }
 
       // Bad paths are dropped from the value, but each one was reported above.
-
-      // A path we kept but could not classify: it exists and is writable, but it is under no
-      // mount we know about, so we cannot tell whether it is node-local.  Keep it (we have no
-      // evidence against it) but do not let it pass unremarked.
-      if (!check_python) {
-         for (size_t i = 0; i < path_list.size(); i++) {
-            if (std::find(good_paths.begin(), good_paths.end(), path_list[i]) == good_paths.end())
-               continue;
-            for (const auto& warning : analyses[i].warnings) {
-               if (warning == "Cannot determine filesystem type")
-                  comments.push_back("WARNING: Kept " + path_list[i] + ", but its filesystem type is unknown, "
-                                     "so it may not be node-local");
-            }
-         }
-      }
 
       // A commpath containing a space fails at run time because of a bug in Spindle itself:
       // the pipe transport (src/client/client_comlib/client_api_pipe.c) joins the two fifo names,
@@ -1696,7 +1774,7 @@ static bool generate_default_config(const ConfigMap& confmap,
          std::vector<FsGroup> groups;
          for (const auto& p : good_paths) {
             PathAnalysis a = analyze_path(p, mounts, check_python);
-            const MountPoint *m = (a.mount && !a.mount->is_remote) ? a.mount : nullptr;
+            const MountPoint *m = (a.mount && a.mount->is_local()) ? a.mount : nullptr;
             bool kernel = !m && is_kernel_filesystem(a.resolved);
             FsGroup *g = nullptr;
             for (auto& existing : groups) {
@@ -1802,8 +1880,8 @@ static bool generate_default_config(const ConfigMap& confmap,
 
          if (remote && is_default) {
             // Not the user's doing, and unsafe: leave it out, and say so.
-            comments.push_back("NOTE: Not including default entry " + cpath + "/: a remote " +
-                               remote->fstype + " filesystem is mounted at " + remote->path +
+            comments.push_back("NOTE: Not including default entry " + cpath + "/: " +
+                               nonlocal_phrase(*remote) + " is mounted at " + remote->path +
                                ", and local-prefix is for node-local directories");
             continue;
          }
@@ -1811,8 +1889,8 @@ static bool generate_default_config(const ConfigMap& confmap,
          all_paths.insert(cpath);
          if (remote) {
             // The user asked for it explicitly, so keep it, but make the risk visible.
-            comments.push_back("WARNING: User-specified path " + cpath + "/ is kept, but a remote " +
-                               remote->fstype + " filesystem is mounted at " + remote->path);
+            comments.push_back("WARNING: User-specified path " + cpath + "/ is kept, but " +
+                               nonlocal_phrase(*remote) + " is mounted at " + remote->path);
          } else if (!is_default) {
             comments.push_back("NOTE: User added: " + cpath);
          }
@@ -1830,8 +1908,8 @@ static bool generate_default_config(const ConfigMap& confmap,
       std::cout << "#" << std::endl;
       std::cout << "# local-prefix" << std::endl;
       std::cout << "# This is a colon-separated list of paths that Spindle should treat as node-local filesystems" << std::endl;
-      std::cout << "# (i.e., Spindle will not attempt to cache anything underneath these directories).  Overlay" << std::endl;
-      std::cout << "# filesystems are assumed to be non-local." << std::endl;
+      std::cout << "# (i.e., Spindle will not attempt to cache anything underneath these directories).  Only" << std::endl;
+      std::cout << "# directories shown to be on node-local filesystems are listed." << std::endl;
 
       print_path_variable("local-prefix", output_value, comments);
    }

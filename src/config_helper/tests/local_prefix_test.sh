@@ -34,7 +34,7 @@ in_list() { case ":$2:" in *":$1:"*|*":$1/:"*) return 0;; *) return 1;; esac; }
 # A mount table whose only usable local filesystem is $WORK (so TMPDIR is acceptable), with a
 # remote filesystem under /var and another at /usr.
 cat > "$WORK/mounts" <<MOUNTS
-rootfs / rootfs rw 0 0
+rootfs / ext4 rw 0 0
 local-disk $WORK xfs rw 0 0
 srv:/export /var/spool/remote nfs rw 0 0
 srv:/usr /usr nfs rw 0 0

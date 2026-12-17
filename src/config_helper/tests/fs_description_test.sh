@@ -13,8 +13,7 @@
 #     first appearance, entries on the same filesystem sharing a line even if not adjacent:
 #         # commpaths: /a/x, /a/z: Local xfs filesystem, 900GB available
 #         # commpaths: /b/y: Local tmpfs filesystem, 251GB available
-#   * an entry on an UNKNOWN filesystem has no line of its own (it already has its own
-#     "Kept ..., but its filesystem type is unknown" warning);
+#   * an entry on an UNKNOWN filesystem is left out (WARNING: Left out ...), so it has no line;
 #   * a kernel filesystem (/proc) is described as such.
 #
 # Fake machine (SPINDLE_CONFIG_HELPER_MOUNTS), under a scratch directory $WORK:
@@ -82,20 +81,22 @@ l_xfs=$(grep -n -F "Local xfs filesystem" "$WORK/o3" | head -1 | cut -d: -f1)
 l_tmp=$(grep -n -F "Local tmpfs filesystem" "$WORK/o3" | head -1 | cut -d: -f1)
 [ -n "$l_xfs" ] && [ -n "$l_tmp" ] && [ "$l_xfs" -lt "$l_tmp" ]; check "lines are in order of first appearance" $?
 
-# ---- 4. an unknown filesystem has no line of its own --------------------------------------------
+# ---- 4. an unknown filesystem is left out, so has no line of its own --------------------------------------------
 run "$WORK/o4" <<CONF
 commpaths = $WORK/unmounted:$WORK/c/w
 CONF
-described "$WORK/o4" commpaths "$WORK/c/w" ext4; check "the known entry is described when another entry's filesystem is unknown" $?
+grep -q '^# commpaths: Local ext4 filesystem, [0-9]*GB available$' "$WORK/o4"
+check "the known entry is described (single-filesystem wording) when the other entry is left out" $?
 grep -F -q "# commpaths: $WORK/unmounted: " "$WORK/o4"; [ $? -ne 0 ]
 check "the unknown entry gets no description line" $?
-grep -F -q "WARNING: Kept $WORK/unmounted, but its filesystem type is unknown" "$WORK/o4"
-check "...because it already has its own warning" $?
+grep -F -q "WARNING: Left out $WORK/unmounted: Cannot determine filesystem type" "$WORK/o4"
+check "...because it is left out, with its own warning" $?
 
 run "$WORK/o4b" <<CONF
 commpaths = $WORK/unmounted
 CONF
-[ "$(count "$WORK/o4b" commpaths)" -eq 0 ]; check "a lone unknown entry gets no description line at all" $?
+grep -F -q "# commpaths: $WORK/unmounted" "$WORK/o4b"; [ $? -ne 0 ]
+check "a lone unknown entry gets no description line of its own (the setting falls back to TMPDIR)" $?
 
 # ---- 5. a kernel filesystem is described as one ------------------------------------------------
 run "$WORK/o5" <<CONF

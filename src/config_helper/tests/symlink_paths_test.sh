@@ -51,7 +51,7 @@ ln -s etc "$WORK/root/locallink"
 ln -s nowhere "$WORK/root/deadlink"
 
 cat > "$WORK/mounts" <<MOUNTS
-rootfs / rootfs rw 0 0
+rootfs / ext4 rw 0 0
 local-disk $WORK/local xfs rw 0 0
 srv:/data $WORK/nfs nfs rw 0 0
 srv:/usr $WORK/root/usr nfs rw 0 0

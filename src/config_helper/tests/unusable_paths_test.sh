@@ -85,13 +85,14 @@ CONF
    check "an unwritable directory is reported, with the reason" $?
 fi
 
-# ---- 4. a writable path under no known mount: kept, but warned about ------------------------
+# ---- 4. a writable path under no known mount: left out, with the reason ----------------------
+# (Stage A: node-local must be proven.  Before, such a path was kept with a warning.)
 run "$WORK/out4" <<CONF
 commpaths = $WORK/unmounted
 CONF
-in_list "$WORK/unmounted" "$(value_of "$WORK/out4" commpaths)"; check "a path on an unknown filesystem is kept" $?
-grep -q "^# WARNING: Kept $WORK/unmounted, but its filesystem type is unknown" "$WORK/out4"
-check "a path on an unknown filesystem is warned about" $?
+in_list "$WORK/unmounted" "$(value_of "$WORK/out4" commpaths)"; [ $? -ne 0 ]; check "a path on an unknown filesystem is left out" $?
+grep -q "^# WARNING: Left out $WORK/unmounted: Cannot determine filesystem type" "$WORK/out4"
+check "a path on an unknown filesystem is reported, with the reason" $?
 
 # ---- 5. defaults alone produce none of this ------------------------------------------------
 run "$WORK/out5" </dev/null
@@ -116,7 +117,7 @@ grep -q 'filesystem type is unknown' "$WORK/out6"; [ $? -ne 0 ]; check 'a path u
 # filesystem.  /proc/... is the control: it really is exempt from the checks.
 if [ -d /dev/shm ] && [ -w /dev/shm ]; then
    cat > "$WORK/mounts" <<MOUNTS
-rootfs / rootfs rw 0 0
+rootfs / ext4 rw 0 0
 local-disk $WORK/local xfs rw 0 0
 tmpfs /dev/shm tmpfs rw 0 0
 MOUNTS
