@@ -366,7 +366,8 @@ BUILT_SOURCES = libtest10.so libtest11.so libtest12.so libtest13.so \
 	realpath_free_test realpath_free_lib_test crash_test \
 	crash_test_fixedaddr crash_test_pie libcrashfuncs.so \
 	libcrashctor.so libcrashfixed.so run_crash_tests.sh \
-	commpath_space_test.sh cmdline_synonym_test.sh
+	commpath_space_test.sh cmdline_synonym_test.sh \
+	mkdir_setgid_test
 @BGQ_BLD_FALSE@DYNAMIC_FLAG = 
 @BGQ_BLD_TRUE@DYNAMIC_FLAG = -dynamic
 @BGQ_BLD_FALSE@IS_BLUEGENE = false
@@ -382,7 +383,7 @@ test_driver_libsLDADD = -ltest10 -ltest11 -ltest12 -ltest13 -ltest14 -ltest15 -l
 test_driver_libsLDFLAGS = -Wl,-E -L$(top_builddir)/testsuite $(MPI_CLDFLAGS) -L$(top_builddir)/src/client/spindle_api -L. $(DYNAMIC_FLAG) -no-install $(LDFLAGS) -Wl,-rpath,$(PWD)/origin_dir -L$(PWD)/origin_dir -Wl,-rpath-link,$(PWD)/origin_dir/origin_subdir -L$(PWD)/exeorigin_dir '-Wl,-rpath,$$ORIGIN/exeorigin_dir'
 REGLIB_SRC = $(srcdir)/registerlib.c
 LD_FUNCDICT = -L$(top_builddir)/testsuite -lfuncdict
-EXTRA_DIST = cmdline_synonym_test_template.sh commpath_space_test_template.sh run_crash_tests_template.sh crash_test.c crash_functions.c crash_functions.h libcrashfuncs.c libcrashctor.c libcrashfixed.c
+EXTRA_DIST = mkdir_setgid_test.c cmdline_synonym_test_template.sh commpath_space_test_template.sh run_crash_tests_template.sh crash_test.c crash_functions.c crash_functions.h libcrashfuncs.c libcrashctor.c libcrashfixed.c
 LONG_NEEDED_PAD = $$(printf '/%.0s' $$(seq 300))
 LONG_NEEDED_TARGET = origin_dir/origin_subdir/liborigintarget.so
 LONG_NEEDED_LIBS = -Wl,--no-as-needed -lc "$(LONG_NEEDED_PAD)$(abs_builddir)/$(LONG_NEEDED_TARGET)" -ldl
@@ -416,9 +417,9 @@ CLEANFILES = libtest10.c libtest11.c libtest12.c libtest13.c \
 	exec_shell crash_test crash_test_fixedaddr crash_test_pie \
 	libcrashfuncs.so libcrashctor.so libcrashfixed.so \
 	run_crash_tests.sh commpath_space_test.sh \
-	cmdline_synonym_test.sh libbigtls204800.so libbigtls1048576.so \
-	close_range_test libtagmalloc.so liblongdlopendep.so \
-	liblongdlopen.so long_needed_path_test \
+	cmdline_synonym_test.sh mkdir_setgid_test libbigtls204800.so \
+	libbigtls1048576.so close_range_test libtagmalloc.so \
+	liblongdlopendep.so liblongdlopen.so long_needed_path_test \
 	long_needed_app_malloc_test long_needed_lib_malloc_test \
 	realpath_free_test realpath_free_lib_test
 all: $(BUILT_SOURCES)
@@ -1207,6 +1208,10 @@ long_needed_app_malloc_test: $(srcdir)/long_needed_path_test.c $(srcdir)/tagmall
 
 long_needed_lib_malloc_test: $(srcdir)/long_needed_path_test.c libtagmalloc.so $(LONG_NEEDED_TARGET)
 	$(AM_V_CCLD)$(CC) $(CFLAGS) -o $@ $(srcdir)/long_needed_path_test.c $(TAGMALLOC_LIBS) $(LONG_NEEDED_LIBS)
+
+# Built from the real spindle_mkdir.c, so the test exercises the code Spindle uses.
+mkdir_setgid_test: $(srcdir)/mkdir_setgid_test.c $(top_srcdir)/src/utils/spindle_mkdir.c
+	$(AM_V_CCLD)$(CC) $(CFLAGS) -I$(top_srcdir)/src/logging -I$(top_srcdir)/src/include -I$(top_builddir) -o $@ $(srcdir)/mkdir_setgid_test.c $(top_srcdir)/src/utils/spindle_mkdir.c
 
 realpath_free_test: $(srcdir)/realpath_free_test.c $(srcdir)/tagmalloc.c
 	$(AM_V_CCLD)$(CC) $(CFLAGS) -fno-builtin -o $@ $(srcdir)/realpath_free_test.c $(srcdir)/tagmalloc.c
