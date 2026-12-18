@@ -83,7 +83,9 @@ enum FsClass { FS_LOCAL, FS_REMOTE, FS_UNPROVEN };
 struct MountPoint {
    std::string path;
    std::string fstype;
+   std::string device;           // first field of /proc/mounts (e.g. /dev/loop0)
    std::string options;          // mount options, as in /proc/mounts
+   std::string backing;          // for a loop device: the file backing it (see resolve_loop_devices())
    FsClass cls;
    bool assumed_local;           // Local only because of the root-overlay rule
    uint64_t avail_gb;
@@ -248,6 +250,82 @@ static void apply_root_overlay_rule(std::vector<MountPoint>& mounts)
    }
 }
 
+static const MountPoint* find_mount_for_path(const std::string& resolved_path,
+                                             const std::vector<MountPoint>& mounts);
+
+// Root of the sysfs tree.  SPINDLE_CONFIG_HELPER_SYSFS substitutes another directory (tests
+// only, like SPINDLE_CONFIG_HELPER_MOUNTS) so a test can describe loop devices it does not have.
+static std::string sysfs_root()
+{
+   const char *o = getenv("SPINDLE_CONFIG_HELPER_SYSFS");
+   return (o && *o) ? o : "/sys";
+}
+
+// "/dev/loop7" -> "loop7"; "" if the device is not a loop device.
+static std::string loop_name(const std::string& device)
+{
+   if (device.compare(0, 9, "/dev/loop") != 0 || device.size() == 9)
+      return "";
+   for (size_t i = 9; i < device.size(); i++)
+      if (device[i] < '0' || device[i] > '9')
+         return "";
+   return device.substr(5);
+}
+
+// The file backing a loop device, from sysfs; "" if it cannot be read.
+static std::string loop_backing_file(const std::string& name)
+{
+   std::ifstream in(sysfs_root() + "/block/" + name + "/loop/backing_file");
+   std::string line;
+   if (!std::getline(in, line))
+      return "";
+   return line;
+}
+
+// The class a mount really has, following loop devices.  A filesystem on a loop device lives in
+// a file, so it is exactly as local as the file's filesystem, whatever its own type says: a
+// squashfs image on NFS is remote, an ext4 image on NFS is remote, an image under a tmpfs is
+// local.  (Frontier mounts its root image and 32 ROCm and PE images this way.)  A backing file
+// that cannot be read, or that lies under no known mount, or a chain that loops or is too deep,
+// leaves the mount Unproven.  Mounts that are not on loop devices keep their own class.
+static FsClass effective_class(const MountPoint& mp, const std::vector<MountPoint>& mounts,
+                               std::string& backing, int depth)
+{
+   std::string name = loop_name(mp.device);
+   if (name.empty())
+      return mp.cls;
+   if (depth > 8)
+      return FS_UNPROVEN;
+
+   std::string file = loop_backing_file(name);
+   if (file.empty())
+      return FS_UNPROVEN;
+   if (backing.empty())
+      backing = file;
+
+   const MountPoint *under = find_mount_for_path(file, mounts);
+   if (!under || under == &mp)
+      return FS_UNPROVEN;
+   return effective_class(*under, mounts, backing, depth + 1);
+}
+
+static void resolve_loop_devices(std::vector<MountPoint>& mounts)
+{
+   // Compute every result before storing any, so the order of the mounts cannot matter.
+   std::vector<FsClass> result;
+   std::vector<std::string> backing(mounts.size());
+   for (size_t i = 0; i < mounts.size(); i++)
+      result.push_back(effective_class(mounts[i], mounts, backing[i], 0));
+   for (size_t i = 0; i < mounts.size(); i++) {
+      if (loop_name(mounts[i].device).empty())
+         continue;
+      mounts[i].cls = result[i];
+      mounts[i].backing = backing[i];
+      if (result[i] == FS_LOCAL && mounts[i].avail_gb == 0)
+         mounts[i].avail_gb = get_available_gb(mounts[i].path);
+   }
+}
+
 static std::vector<MountPoint> parse_mounts()
 {
    std::vector<MountPoint> mounts;
@@ -289,6 +367,7 @@ static std::vector<MountPoint> parse_mounts()
 
       MountPoint mp(path, fstype);
       mp.options = options;
+      mp.device = decode_mount_field(device);
       mp.cls = classify_filesystem(fstype);
 
       if (mp.cls == FS_LOCAL) {
@@ -316,6 +395,11 @@ static std::vector<MountPoint> parse_mounts()
                 return a.path.length() > b.path.length();
              });
 
+   // The root overlay rule first (a loop image may live on "/"), then loop devices, then the rule
+   // again (its upper layer may itself be on a loop-backed mount).  The rule skips mounts that
+   // are already Local, so repeating it is harmless.
+   apply_root_overlay_rule(mounts);
+   resolve_loop_devices(mounts);
    apply_root_overlay_rule(mounts);
 
    return mounts;
@@ -668,12 +752,16 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       }
 
       if (analysis.mount->cls == FS_REMOTE) {
-         analysis.warnings.push_back("Path is on REMOTE filesystem (" + analysis.mount->fstype + ")");
+         analysis.warnings.push_back("Path is on REMOTE filesystem (" + analysis.mount->fstype + ")" +
+                                     (analysis.mount->backing.empty() ? "" :
+                                      ", a loop device backed by " + analysis.mount->backing));
          return analysis;
       }
 
       if (analysis.mount->cls == FS_UNPROVEN) {
-         analysis.warnings.push_back("Cannot show the filesystem is node-local (" + analysis.mount->fstype + ")");
+         analysis.warnings.push_back("Cannot show the filesystem is node-local (" + analysis.mount->fstype + ")" +
+                                     (analysis.mount->backing.empty() ? "" :
+                                      ", a loop device backed by " + analysis.mount->backing));
          return analysis;
       }
    }
