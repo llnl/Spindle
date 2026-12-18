@@ -254,6 +254,16 @@ static void apply_root_overlay_rule(std::vector<MountPoint>& mounts)
 static const MountPoint* find_mount_for_path(const std::string& resolved_path,
                                              const std::vector<MountPoint>& mounts);
 
+// ", on device dm-1" / ", a loop device backed by FILE" / ", with overlay layer DIR": why a mount
+// got a class other than its own type's.  Empty when nothing was followed.
+static std::string backing_phrase(const MountPoint& mp)
+{
+   if (mp.backing.empty()) return "";
+   if (mp.backing.compare(0, 7, "device ") == 0) return ", on " + mp.backing;
+   if (mp.backing.compare(0, 6, "layer ") == 0) return ", with overlay " + mp.backing;
+   return ", a loop device backed by " + mp.backing;
+}
+
 // Root of the sysfs tree.  SPINDLE_CONFIG_HELPER_SYSFS substitutes another directory (tests
 // only, like SPINDLE_CONFIG_HELPER_MOUNTS) so a test can describe loop devices it does not have.
 static std::string sysfs_root()
@@ -458,6 +468,91 @@ static void resolve_loop_devices(std::vector<MountPoint>& mounts)
    }
 }
 
+// ---- Overlay layers --------------------------------------------------------------------------
+// An overlay is as local as ALL of its layers (lowerdir, which may be a ':'-separated list,
+// upperdir and workdir): one remote lower layer means reads go over the network.  Each layer is
+// classified by the mount that covers it.  A layer that is covered by no mount, or only by "/"
+// while the directory is not visible (the boot image of a diskless node, for example), cannot be
+// classified, so the overlay is Unproven.  The ROOT overlay is handled by apply_root_overlay_rule()
+// instead, because its lower layer is always hidden.
+static std::string overlay_option(const std::string& options, const std::string& key)
+{
+   std::string needle = key + "=";
+   size_t pos = 0;
+   while ((pos = options.find(needle, pos)) != std::string::npos) {
+      if (pos == 0 || options[pos-1] == ',') {
+         size_t end = options.find(',', pos);
+         return decode_mount_field(options.substr(pos + needle.size(),
+                                                  end == std::string::npos ? std::string::npos
+                                                                           : end - pos - needle.size()));
+      }
+      pos++;
+   }
+   return "";
+}
+
+static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& mounts, int depth);
+
+static FsClass layer_class(const std::string& dir, const MountPoint& overlay,
+                           const std::vector<MountPoint>& mounts, int depth)
+{
+   const MountPoint *cover = find_mount_for_path(dir, mounts);
+   if (!cover || cover == &overlay)
+      return FS_UNPROVEN;
+   if (cover->path == "/") {
+      struct stat st;
+      if (stat(dir.c_str(), &st) != 0)      // hidden: not visible from here
+         return FS_UNPROVEN;
+   }
+   return mount_class(*cover, mounts, depth + 1);
+}
+
+static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& mounts, int depth)
+{
+   if (mp.fstype != "overlay" || mp.cls == FS_LOCAL || mp.path == "/")
+      return mp.cls;
+   if (depth > 8)
+      return FS_UNPROVEN;
+
+   FsClass result = FS_LOCAL;
+   int layers = 0;
+   std::string lower = overlay_option(mp.options, "lowerdir");
+   std::vector<std::string> dirs;
+   size_t pos = 0;
+   while (pos <= lower.size() && !lower.empty()) {
+      size_t end = lower.find(':', pos);
+      if (end == std::string::npos) end = lower.size();
+      dirs.push_back(lower.substr(pos, end - pos));
+      pos = end + 1;
+   }
+   dirs.push_back(overlay_option(mp.options, "upperdir"));
+   dirs.push_back(overlay_option(mp.options, "workdir"));
+   for (const auto& d : dirs) {
+      if (d.empty()) continue;      // a read-only overlay has no upperdir/workdir
+      layers++;
+      FsClass c = layer_class(d, mp, mounts, depth);
+      result = (c == FS_REMOTE || result == FS_REMOTE) ? FS_REMOTE
+             : (c == FS_UNPROVEN || result == FS_UNPROVEN) ? FS_UNPROVEN : FS_LOCAL;
+   }
+   return layers ? result : FS_UNPROVEN;
+}
+
+static void resolve_overlays(std::vector<MountPoint>& mounts)
+{
+   std::vector<FsClass> result;
+   for (const auto& mp : mounts)
+      result.push_back(mount_class(mp, mounts, 0));
+   for (size_t i = 0; i < mounts.size(); i++) {
+      if (mounts[i].fstype != "overlay" || mounts[i].path == "/" || mounts[i].cls == FS_LOCAL)
+         continue;
+      mounts[i].cls = result[i];
+      if (result[i] != FS_UNPROVEN || mounts[i].backing.empty())
+         mounts[i].backing = "layer " + overlay_option(mounts[i].options, "upperdir");
+      if (result[i] == FS_LOCAL && mounts[i].avail_gb == 0)
+         mounts[i].avail_gb = get_available_gb(mounts[i].path);
+   }
+}
+
 static std::vector<MountPoint> parse_mounts()
 {
    std::vector<MountPoint> mounts;
@@ -534,6 +629,7 @@ static std::vector<MountPoint> parse_mounts()
    resolve_block_devices(mounts);
    resolve_loop_devices(mounts);
    apply_root_overlay_rule(mounts);
+   resolve_overlays(mounts);
 
    return mounts;
 }
@@ -887,14 +983,14 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       if (analysis.mount->cls == FS_REMOTE) {
          analysis.warnings.push_back("Path is on REMOTE filesystem (" + analysis.mount->fstype + ")" +
                                      (analysis.mount->backing.empty() ? "" :
-                                      (analysis.mount->backing.compare(0, 7, "device ") == 0 ? ", on " : ", a loop device backed by ") + analysis.mount->backing));
+                                      backing_phrase(*analysis.mount)));
          return analysis;
       }
 
       if (analysis.mount->cls == FS_UNPROVEN) {
          analysis.warnings.push_back("Cannot show the filesystem is node-local (" + analysis.mount->fstype + ")" +
                                      (analysis.mount->backing.empty() ? "" :
-                                      (analysis.mount->backing.compare(0, 7, "device ") == 0 ? ", on " : ", a loop device backed by ") + analysis.mount->backing));
+                                      backing_phrase(*analysis.mount)));
          return analysis;
       }
    }
