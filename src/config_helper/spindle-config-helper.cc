@@ -130,6 +130,9 @@ static FsClass classify_filesystem(const std::string& fstype)
    }
 
    // Everything else, including overlay, fuse*, squashfs, 9p, cvmfs and types never heard of.
+   // "fuseblk" is a FUSE filesystem on a block device (ntfs-3g, for example).  It is Unproven by
+   // type, but resolve_block_devices() promotes it to Local if the device underneath is local and
+   // visible; a plain "fuse" mount has no device to check and stays Unproven.
    return FS_UNPROVEN;
 }
 
@@ -415,7 +418,8 @@ static void resolve_block_devices(std::vector<MountPoint>& mounts)
 {
    std::map<std::string, std::string> devnums = read_mountinfo_devnums();
    for (auto& mp : mounts) {
-      if (mp.cls != FS_LOCAL || mp.device.compare(0, 5, "/dev/") != 0)
+      bool fuseblk = (mp.fstype == "fuseblk");
+      if ((mp.cls != FS_LOCAL && !fuseblk) || mp.device.compare(0, 5, "/dev/") != 0)
          continue;
       if (!loop_name(mp.device).empty())
          continue;   // handled by resolve_loop_devices()
@@ -441,12 +445,16 @@ static void resolve_block_devices(std::vector<MountPoint>& mounts)
          }
       }
       if (name.empty())
-         continue;   // cannot see the device: leave the filesystem type to decide
+         continue;   // cannot see the device: leave the filesystem type to decide (so fuseblk,
+                     // which is Unproven by type, stays Unproven)
 
       FsClass c = block_device_class(name, 0);
       if (c != FS_LOCAL) {
          mp.cls = c;
          mp.backing = "device " + name;
+      } else if (fuseblk) {
+         mp.cls = FS_LOCAL;               // promoted: the device under it is local
+         mp.avail_gb = get_available_gb(mp.path);
       }
    }
 }
@@ -491,7 +499,8 @@ static std::string overlay_option(const std::string& options, const std::string&
    return "";
 }
 
-static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& mounts, int depth);
+static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& mounts, int depth,
+                           std::string* deciding_layer = nullptr);
 
 static FsClass layer_class(const std::string& dir, const MountPoint& overlay,
                            const std::vector<MountPoint>& mounts, int depth)
@@ -507,7 +516,10 @@ static FsClass layer_class(const std::string& dir, const MountPoint& overlay,
    return mount_class(*cover, mounts, depth + 1);
 }
 
-static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& mounts, int depth)
+// deciding_layer, if given, receives the layer that set the result: the first Remote layer if there
+// is one, else the first Unproven one (empty if every layer is Local), so the reason can name it.
+static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& mounts, int depth,
+                           std::string* deciding_layer)
 {
    if (mp.fstype != "overlay" || mp.cls == FS_LOCAL || mp.path == "/")
       return mp.cls;
@@ -531,6 +543,9 @@ static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& 
       if (d.empty()) continue;      // a read-only overlay has no upperdir/workdir
       layers++;
       FsClass c = layer_class(d, mp, mounts, depth);
+      if (deciding_layer && ((c == FS_REMOTE && result != FS_REMOTE) ||
+                             (c == FS_UNPROVEN && result == FS_LOCAL)))
+         *deciding_layer = d;
       result = (c == FS_REMOTE || result == FS_REMOTE) ? FS_REMOTE
              : (c == FS_UNPROVEN || result == FS_UNPROVEN) ? FS_UNPROVEN : FS_LOCAL;
    }
@@ -540,14 +555,14 @@ static FsClass mount_class(const MountPoint& mp, const std::vector<MountPoint>& 
 static void resolve_overlays(std::vector<MountPoint>& mounts)
 {
    std::vector<FsClass> result;
-   for (const auto& mp : mounts)
-      result.push_back(mount_class(mp, mounts, 0));
+   std::vector<std::string> layer(mounts.size());
+   for (size_t i = 0; i < mounts.size(); i++)
+      result.push_back(mount_class(mounts[i], mounts, 0, &layer[i]));
    for (size_t i = 0; i < mounts.size(); i++) {
       if (mounts[i].fstype != "overlay" || mounts[i].path == "/" || mounts[i].cls == FS_LOCAL)
          continue;
       mounts[i].cls = result[i];
-      if (result[i] != FS_UNPROVEN || mounts[i].backing.empty())
-         mounts[i].backing = "layer " + overlay_option(mounts[i].options, "upperdir");
+      mounts[i].backing = layer[i].empty() ? "" : "layer " + layer[i];
       if (result[i] == FS_LOCAL && mounts[i].avail_gb == 0)
          mounts[i].avail_gb = get_available_gb(mounts[i].path);
    }
@@ -622,14 +637,25 @@ static std::vector<MountPoint> parse_mounts()
                 return a.path.length() > b.path.length();
              });
 
-   // The root overlay rule first (a loop image may live on "/"), then loop devices, then the rule
-   // again (its upper layer may itself be on a loop-backed mount).  The rule skips mounts that
-   // are already Local, so repeating it is harmless.
-   apply_root_overlay_rule(mounts);
+   // The passes depend on one another, so the order matters:
+   //   1. block devices: an xfs on nbd must not count as Local for anything below;
+   //   2. loop devices: a squashfs image takes the class of the file backing it;
+   //   3. the root overlay rule, which needs the upper layer's mount fully resolved by 1 and 2
+   //      (run earlier, an upper layer on an xfs-over-nbd was "Local by type" and was believed);
+   //   4. loop devices again: a backing file that lives only on "/" is now judged by the root rule;
+   //   5. overlays and loop devices once more, twice over: an overlay may sit on a loop image
+   //      (needs the loop result) and a loop image may be backed by a file on an overlay (needs
+   //      the overlay result).  Classes only ever move from Unproven to Local or Remote, so
+   //      repeating converges; three rounds cover any chain a real system has.  A longer chain, or
+   //      a cycle, simply stays Unproven.
    resolve_block_devices(mounts);
    resolve_loop_devices(mounts);
    apply_root_overlay_rule(mounts);
-   resolve_overlays(mounts);
+   resolve_loop_devices(mounts);
+   for (int round = 0; round < 3; round++) {
+      resolve_overlays(mounts);
+      resolve_loop_devices(mounts);
+   }
 
    return mounts;
 }
