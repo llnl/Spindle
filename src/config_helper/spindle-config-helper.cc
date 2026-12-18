@@ -807,6 +807,70 @@ static const MountPoint* find_mount_for_path(const std::string& resolved_path,
    return nullptr;
 }
 
+// ---- Writable subdirectories of a python path --------------------------------------------------
+// Walk the directory tree under root (not following symlinks, so there are no cycles and no
+// escapes onto other filesystems by link) and report the first subdirectory this user can write.
+// root itself is not tested: only subdirectories count.  The walk stops after a fixed number of
+// directories, because a python prefix on a network filesystem can be huge; then the entry is
+// kept, with a note that the search was incomplete.  The limit can be lowered for tests with
+// SPINDLE_CONFIG_HELPER_SCAN_LIMIT.  Results are cached: analyze_path() is called more than once
+// per entry.  (Note: as root, access(W_OK) is always true, so every python path with a
+// subdirectory would be left out.)
+struct WritableScan {
+   std::string writable;    // first writable subdirectory found, or empty
+   bool truncated;          // the limit was reached before the whole tree was seen
+   size_t visited;
+   WritableScan() : truncated(false), visited(0) {}
+};
+
+static WritableScan find_writable_subdirectory(const std::string& root)
+{
+   static std::map<std::string, WritableScan> cache;
+   auto cached = cache.find(root);
+   if (cached != cache.end())
+      return cached->second;
+
+   size_t limit = 10000;
+   const char *lim = getenv("SPINDLE_CONFIG_HELPER_SCAN_LIMIT");
+   if (lim && *lim && atol(lim) > 0)
+      limit = (size_t) atol(lim);
+
+   WritableScan result;
+   std::vector<std::string> pending;
+   pending.push_back(root);
+   while (!pending.empty() && result.writable.empty()) {
+      std::string dir = pending.back();
+      pending.pop_back();
+      if (result.visited >= limit) {
+         result.truncated = true;
+         break;
+      }
+      result.visited++;
+
+      DIR *d = opendir(dir.c_str());
+      if (!d)
+         continue;
+      struct dirent *e;
+      while ((e = readdir(d)) != nullptr) {
+         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+         std::string child = dir + (dir == "/" ? "" : "/") + e->d_name;
+         struct stat st;
+         if (lstat(child.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+            continue;
+         if (access(child.c_str(), W_OK) == 0) {
+            result.writable = child;
+            break;
+         }
+         pending.push_back(child);
+      }
+      closedir(d);
+   }
+
+   cache[root] = result;
+   return result;
+}
+
 struct PathAnalysis {
    std::string original;
    std::string expanded;
@@ -934,6 +998,19 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
          analysis.warnings.push_back("Path does not exist");
          return analysis;
       }
+   }
+
+   // A python path whose subdirectories this user can write cannot be cached by Spindle: the
+   // files may change under it.  (Spindle's rule, from the maintainers; see the feature request in
+   // the post-meeting notes.)  Reported as a critical warning, so the entry is left out.
+   if (check_for_python && path_exists) {
+      WritableScan scan = find_writable_subdirectory(analysis.resolved);
+      if (!scan.writable.empty())
+         analysis.warnings.push_back("Contains a writable subdirectory (" + scan.writable +
+                                     "); Spindle cannot cache python paths with writable subdirectories");
+      else if (scan.truncated)
+         analysis.warnings.push_back("Stopped looking for writable subdirectories after " +
+                                     std::to_string(scan.visited) + " directories");
    }
 
    // Special validation for Python prefix
@@ -1939,6 +2016,7 @@ static bool generate_default_config(const ConfigMap& confmap,
                if (is_module_dir && warning.find("No bin/python") != std::string::npos)
                   continue;
                if (warning.find("No bin/python") != std::string::npos ||
+                   warning.find("Contains a writable subdirectory") != std::string::npos ||
                    warning.find("Path does not exist") != std::string::npos ||
                    warning.find("parent directory is not writable") != std::string::npos) {
                   has_critical_issues = true;
@@ -1966,6 +2044,17 @@ static bool generate_default_config(const ConfigMap& confmap,
             bad_reasons.push_back(reason);
          } else {
             good_paths.push_back(path_list[i]);
+         }
+      }
+
+      // A kept python path whose writable-subdirectory search hit the limit was only partly checked.
+      if (check_python) {
+         for (size_t i = 0; i < path_list.size(); i++) {
+            if (std::find(good_paths.begin(), good_paths.end(), path_list[i]) == good_paths.end())
+               continue;
+            for (const auto& warning : analyses[i].warnings)
+               if (warning.find("Stopped looking for writable subdirectories") == 0)
+                  comments.push_back("NOTE: " + path_list[i] + ": " + warning + "; the rest was not checked");
          }
       }
 
