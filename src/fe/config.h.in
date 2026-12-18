@@ -164,6 +164,9 @@
 /* Python installation prefixes */
 #undef PYTHON_INST_PREFIX
 
+/* Spindle refuses to run unless a spindle.conf file exists */
+#undef REQUIRE_CONFIG_FILE
+
 /* RSH command */
 #undef RSHLAUNCH_CMD
 

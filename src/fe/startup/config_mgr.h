@@ -135,7 +135,12 @@ enum CmdlineShortOptions {
    shortCrashDedup = 301,
    shortCrashAltstack = 302,
    shortCrashLog = 303,
-   shortCalcTLS = 304
+   shortCalcTLS = 304,
+   // Synonyms (--commpath, --cachepath).  Every command-line option needs a key of its own: the
+   // argument parser hands us the key, not the name, and an entry with shortNone (0) cannot be
+   // found again, so the option was rejected as "should have been recognized".
+   shortCommPath = 305,
+   shortCachePath = 306
 };
 
 enum CmdlineGroups {
@@ -218,7 +223,10 @@ class ConfigMap
    number_t getNumber() const;
 };
 
-bool gatherAllConfigInfo(int argc, char *argv[], bool inExecutable, ConfigMap &confmap, std::string &errmessage);
+// If require_config_file is true and the build was configured with REQUIRE_CONFIG_FILE (the default),
+// fails unless a spindle.conf exists in the system or user location.  An empty file is enough.
+bool gatherAllConfigInfo(int argc, char *argv[], bool inExecutable, ConfigMap &confmap, std::string &errmessage,
+                         bool require_config_file = true);
 std::pair<bool, bool> strToBool(std::string s);
 int parseArgs(int argc, char *argv[], bool inExecutable, std::string &errmsg, ConfigMap &confresult);
 

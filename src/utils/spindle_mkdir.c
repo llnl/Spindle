@@ -128,8 +128,14 @@ static int check_directory(const char *path, struct stat *existing_stat)
       debug_printf("WARNING: %s is not a directory\n", path);
       return -1;
    }
+   /* The directory must be ours and closed to everyone else: our uid and gid, mode 0700.  The
+    * setgid bit is the one bit tolerated.  A directory created inside a setgid directory (common
+    * for group project directories, and for some sandboxes) inherits the bit whatever mode mkdir
+    * is given, so it comes out as 02700.  The bit changes only the group of files created inside,
+    * and with no group permissions nobody else can enter the directory, so it does not weaken
+    * what this check is for.  Setuid, sticky and every permission bit are still rejected. */
    if (existing_stat->st_uid != geteuid() || existing_stat->st_gid != getegid() ||
-       (existing_stat->st_mode & 07777) != 0700) {
+       (existing_stat->st_mode & (07777 & ~S_ISGID)) != 0700) {
       errno = EACCES;
       debug_printf("WARNING: Permissions error on %s\n", path);
       return -1;

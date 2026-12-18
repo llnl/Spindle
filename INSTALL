@@ -13,6 +13,7 @@ of the following to configure:
 3) Specify a start-up mechanism that works on your cluster
 4) Specify a back-end local storage location
 5) Optionally specify any misc tuning options
+6) A spindle.conf configuration file (required to run)
 
 You can run 'configure --help' to see all of Spindle's configuration
 options, though most of these can be left as defaults.  Here's some
@@ -201,4 +202,54 @@ about:
     ports that Spindle will use for communicating between its daemons.
     It's usually okay to leave these at their default values (port
     range 21940-21964), unless there happens to be a conflict.
+
+6) A spindle.conf configuration file (required to run)
+
+Spindle needs site-specific settings that it cannot work out for itself
+(which directories are node-local, where Python lives, and so on), so a
+configuration file named spindle.conf is REQUIRED.  Unless Spindle was
+configured with --disable-require-config-file (see below), it refuses to
+run, with an error that names the paths it searched, if it cannot find one.
+The file may be empty; an empty file means "use Spindle's defaults".
+
+Spindle looks for spindle.conf in two places, and only one of them has
+to exist.  If both exist, both are read and the user file wins:
+
+  a) $PREFIX/etc/spindle/spindle.conf   (the system file; $PREFIX is
+       the --prefix given to configure, or more exactly
+       $sysconfdir/spindle, where sysconfdir defaults to $PREFIX/etc)
+  b) $HOME/.spindle/spindle.conf        (the user file)
+
+Spindle's own installation does not create either file, so after
+'make install' you must create one before Spindle will run.  The
+simplest start is an empty user file:
+
+    mkdir -p ~/.spindle && touch ~/.spindle/spindle.conf
+
+Settings are applied in this order, with later ones overriding earlier
+ones: Spindle's built-in defaults, the system file, the user file, then
+the command line.  These checks are made after the command line is read,
+so 'spindle --help', '--usage' and '--version' work without a file.
+
+If you do not want this check (for example, in a test build or a
+container where everything is passed on the command line), configure
+Spindle with --disable-require-config-file.
+
+For a complete list of command-line options, run ./spindle --usage.
+
+For a complete list of options than can be added to the spindle.conf
+  file, run ./spindle-config-helper --config-help.
+
+To generate a working spindle.conf file:
+    *) Set the TMPDIR and PYTHONHOME environment variables to
+        reasonable values.  TMPDIR should be on a locally-mounted
+        filesystem.
+    *) Run ./spindle-config-helper under your resource manager
+        of choice using at least two compute nodes.
+        For example:
+          flux run -n 2 -N 2 ./spindle-config-helper
+    *) Inspect the output to see if it's reasonable.  If it is,
+          copy the output to the spindle.conf file.
+    *) For more information, run ./spindle-config-helper -h
+        or consult the man page.
 

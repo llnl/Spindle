@@ -9,6 +9,21 @@ Spindle improves the library-loading performance of dynamically-linked HPC appli
 
 Spindle takes over the library loading mechanism of each process in a job.  When processes load their dynamically-linked libraries, Spindle will intercept their IO operations and redirect them through a scalable broadcast system.  Instead of potentially thousands of processes loading libraries from a shared file system, Spindle will have a single process read the libraries and broadcast the results to every other process.  Spindle can also be used to scalably load Python files and application data files.
 
+.SH CONFIGURATION FILE
+Spindle requires a configuration file named \fIspindle.conf\fR.  It needs site-specific settings, such as which directories are local to a node, that it cannot determine on its own.  Unless Spindle was built with \fB\-\-disable\-require\-config\-file\fR, it exits with an error that names the paths it searched if no such file exists.  The file may be empty, which means "use Spindle's defaults".
+.PP
+Spindle looks in two places, and at least one of them must exist:
+.TP
+\fI$PREFIX/etc/spindle/spindle.conf\fR
+The system file.  More exactly, \fI$sysconfdir/spindle/spindle.conf\fR, chosen when Spindle was configured.  Installing Spindle does not create it.
+.TP
+\fI$HOME/.spindle/spindle.conf\fR
+The user file.
+.PP
+If both exist, both are read.  Settings are applied in this order, later ones overriding earlier ones: Spindle's built-in defaults, the system file, the user file, and then the command line.  The file is checked for after the command line is parsed, so \fB\-\-help\fR, \fB\-\-usage\fR and \fB\-\-version\fR work without one.
+.PP
+The \fBspindle\-config\-helper\fR program, installed with Spindle, examines a system and prints a \fIspindle.conf\fR for it.  Run it as a parallel job on at least two compute nodes, as described in \fBspindle\-config\-helper\fR(1).  \fBspindle\-config\-helper \-\-config\-help\fR lists every option the file accepts.  See the INSTALL file, section 6, for more.
+
 .SH EXAMPLE
 To run Spindle on an MPI job, put the spindle command before your MPI launcher.  Spindle arguments can optionally go between Spindle and the MPI launcher.  For example:
 
@@ -180,8 +195,21 @@ Some Spindle functionality can be enabled by setting environment variables:
 \fBSPINDLE_DEBUG\fR [\fI1\fR|\fI2\fR|\fI3\fR]
 Setting the \fBSPINDLE_DEBUG\fR environment variable before running Spindle will enable Spindle's debug mode.  The Spindle front-end, back-end and application clients will write execution logs to the current directory.  Each node that runs part of Spindle will produce a log file with its hostname as part of the filename.  Setting \fBSPINDLE_DEBUG\fR to 1, 2, or 3 will control the level of detail and amount of data Spindle prints.  1 will produce the least detail and data, while 3 will produce the most details and data.
 
+.SH FILES
+.TP
+\fI$PREFIX/etc/spindle/spindle.conf\fR
+System configuration file.
+.TP
+\fI$HOME/.spindle/spindle.conf\fR
+User configuration file.
+.PP
+At least one of these must exist unless Spindle was configured with \fB\-\-disable\-require\-config\-file\fR.  See \fBCONFIGURATION FILE\fR above.
+
 .SH EXIT STATUS
-Spindle will return after the completion of the MPI launcher and with its error code.  If Spindle encounters a fatal error independent of the MPI launcher it will return with a non-zero exit code.
+Spindle will return after the completion of the MPI launcher and with its error code.  If Spindle encounters a fatal error independent of the MPI launcher it will return with a non-zero exit code.  This includes the case where no \fIspindle.conf\fR file can be found.
+
+.SH SEE ALSO
+\fBspindle\-config\-helper\fR(1)
 
 .SH COPYRIGHT
 Copyright (c) 2017, Lawrence Livermore National Security, LLC. Produced at

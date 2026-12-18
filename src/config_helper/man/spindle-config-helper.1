@@ -1,0 +1,271 @@
+.TH SPINDLE-CONFIG-HELPER 1 "December 2026" "Spindle 0.13" "User Commands"
+.SH NAME
+spindle-config-helper \- generate a Spindle configuration file
+.SH SYNOPSIS
+.B spindle-config-helper
+[\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fB\-\-config\-help\fR]
+.SH DESCRIPTION
+.B spindle-config-helper
+prints a
+.I spindle.conf
+suited to the machine it runs on, with a comment for every choice it made.
+It sets
+.BR commpaths ,
+.BR cachepaths ,
+.B python\-prefix
+and
+.BR local\-prefix ,
+and reports whether ssh between nodes and Munge work.
+.PP
+Run it in the environment Spindle will run in: the same shell, environment
+variables, user and nodes.
+An environment variable that is unset when the helper runs is assumed to be
+unset when Spindle runs.
+.PP
+The helper only reads.
+It writes the configuration to standard output.
+Review it, edit it if it does not suit you, and save it as
+.IR ~/.spindle/spindle.conf .
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print usage and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.TP
+.B \-\-config\-help
+Print every Spindle configuration option, with its default, and exit.
+.SH INSTRUCTIONS
+.IP 1. 4
+Set the
+.B PYTHONHOME
+environment variable to the Python installation your programs will use.
+.IP 2. 4
+Set the
+.B TMPDIR
+environment variable to node-local temporary storage.
+.IP 3. 4
+Run the helper as a parallel program on at least two nodes:
+.RS 4
+.nf
+flux run \-N2 \-n2 spindle-config-helper
+srun \-N2 \-n2 spindle-config-helper
+.fi
+.RE
+.IP 4. 4
+Read the output, then save it as
+.IR ~/.spindle/spindle.conf .
+.SH OUTPUT
+Lines starting with
+.B #
+are comments.
+.B WARNING
+marks something that needs attention,
+.B NOTE
+is information, and
+.B CRITICAL
+means no usable configuration could be produced.
+Every path that is changed or left out has a comment saying why.
+.SH SETTINGS
+.SS commpaths and cachepaths
+An entry is written if it:
+.IP \(bu 2
+is an absolute path, and uses only environment variables that are set
+(\fB$NAME\fR and \fB$NUMBER\fR; the shell forms \fB${NAME}\fR and \fB~\fR are
+not expanded by Spindle);
+.IP \(bu 2
+exists and is writable, or does not exist and its nearest existing parent is
+writable;
+.IP \(bu 2
+is on a filesystem shown to be node-local (see
+.BR "NODE-LOCAL FILESYSTEMS" ).
+.PP
+With no configuration, the entry is taken from the first usable of the
+.BR TMPDIR ,
+.B TEMPDIR
+and
+.B TMP
+environment variables, otherwise
+.IR /tmp .
+An entry in a setgid directory is written with a
+.BR WARNING :
+Spindle versions without the fix described under
+.B KNOWN ISSUES
+fail there.
+.SS python\-prefix
+An entry is written if it:
+.IP \(bu 2
+is a directory that exists;
+.IP \(bu 2
+for a Python installation, contains
+.I bin/python
+or
+.IR bin/python3 ;
+directories that only hold modules (found on
+.BR sys.path )
+need no
+.IR bin/ ;
+.IP \(bu 2
+if the helper found it (or it is a default), has no path component equal to
+your user name or to one of your group names, because such a directory is
+probably your own installation, whose files can change while a job runs;
+.IP \(bu 2
+if the helper found it (or it is a default), is on a remote filesystem: a
+Python on a node-local filesystem has no need of caching, and one that is not
+shown to be remote probably does not either.
+.PP
+Entries you write yourself in
+.I spindle.conf
+are checked the same way but are kept; a
+.B WARNING
+says what the helper found.
+.PP
+Entries come from the
+.B PYTHONHOME
+environment variable, the system Python (its
+.B sys.prefix
+and
+.BR sys.path ),
+and the configuration.
+.SS local\-prefix
+These are directories Spindle does not cache.
+The value contains
+.IR /proc ,
+.I /sys
+and
+.IR /dev ,
+and every top-level directory that is on a node-local filesystem and has no
+other filesystem mounted below it that is not node-local.
+Entries you add in a
+.I spindle.conf
+are kept, with a
+.B WARNING
+if they are not node-local.
+.SH NODE-LOCAL FILESYSTEMS
+Spindle's caches and sockets must be node-local.
+A filesystem is used only if it is shown to be.
+.IP \(bu 2
+These types are node-local: ext2, ext3, ext4, xfs, btrfs, zfs, f2fs, tmpfs
+and ramfs.
+.IP \(bu 2
+A filesystem on a loop device, a device-mapper or RAID volume, or a physical
+device is node-local if the file or device under it is.
+NVMe devices must use the PCIe transport.
+.IP \(bu 2
+An overlay is node-local if all of its layers are.
+.IP \(bu 2
+An overlay mounted at
+.I /
+whose upper layer is node-local is assumed to be node-local, because its lower
+layer (the boot image) cannot be inspected.
+A
+.B WARNING
+says so.
+Edit the output if the node mounts its root over a network.
+.PP
+Network filesystems (NFS, Lustre, GPFS, DVS and others) and anything else not
+listed above are not used.
+This costs some performance, never correctness.
+.SH ENVIRONMENT
+.TP
+.B PYTHONHOME
+Python installation to examine in addition to the system Python.
+.TP
+.BR TMPDIR ", " TEMPDIR ", " TMP
+Candidates for the default
+.B commpaths
+and
+.BR cachepaths .
+.TP
+.B PATH
+Selects the system Python.
+.TP
+.B HOME
+Locates
+.IR ~/.spindle/spindle.conf .
+.TP
+.B SANDBOX_ENGINE
+If set, the Munge daemon is not tested.
+.SH FILES
+.TP
+.I ~/.spindle/spindle.conf
+Read for configuration already in place.
+.TP
+.I /proc/mounts
+.TQ
+.I /proc/self/mountinfo
+.TQ
+.I /sys/block
+The mounted filesystems and the devices under them.
+.SH EXIT STATUS
+.TP
+.B 0
+Output was produced.
+.TP
+.B 1
+An unknown option, or a configuration line that is not
+.BR "name = value" .
+.TP
+.B 255
+The output contains
+.BR CRITICAL :
+no local filesystem could be found.
+.SH SSH AND MUNGE
+Each rank tests a password-less ssh login to the next rank, and the last rank to
+rank 0.
+It does not check host keys.
+Rank 0 checks that Munge works.
+Run on one node, or outside MPI, the ssh test cannot be done and a
+.B WARNING
+says so.
+.SH KNOWN ISSUES
+.IP \(bu 2
+An older Spindle fails, with exit status 255 and no message, if a
+.B commpaths
+entry contains a space, or a
+.B commpaths
+or
+.B cachepaths
+entry is in a setgid directory.
+Both are fixed in current Spindle; the helper warns about them.
+.IP \(bu 2
+.B $NUMBER
+in a path means the Spindle session number, never an environment variable
+of that name.
+.IP \(bu 2
+A filesystem is judged when the helper runs.
+Bind mounts are not recognised, iSCSI devices are not detected, and local
+filesystems under 1 GB are ignored.
+.SH TESTING
+These environment variables are for the test suite only.
+.TP
+.B SPINDLE_CONFIG_HELPER_MOUNTS
+File read in place of
+.IR /proc/mounts .
+.TP
+.B SPINDLE_CONFIG_HELPER_MOUNTINFO
+File read in place of
+.IR /proc/self/mountinfo .
+.TP
+.B SPINDLE_CONFIG_HELPER_SYSFS
+Directory used in place of
+.IR /sys .
+.TP
+.B SPINDLE_CONFIG_HELPER_ROOT
+Directory listed in place of
+.I /
+for
+.BR local\-prefix .
+.TP
+.B SPINDLE_CONFIG_HELPER_NAMES
+Colon-separated names used in place of the current user and group names.
+.PP
+The tests run with
+.BR "make check" .
+.SH SEE ALSO
+.BR spindle (1)
+.PP
+https://github.com/hpc/Spindle
+.SH AUTHOR
+The Spindle development team at Lawrence Livermore National Laboratory.

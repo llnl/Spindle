@@ -881,6 +881,7 @@ enable_sec_keydir
 enable_sec_launchmon
 enable_sec_none
 enable_crash_dedup
+enable_require_config_file
 with_gcrypt_dir
 with_munge_dir
 with_glibc_be_dir
@@ -1579,6 +1580,12 @@ Optional Features:
                           for connections
   --enable-sec-none       Disable security authentication of connections
   --enable-crash-dedup    Enable --crash-dedup by default (default: disabled)
+  --disable-require-config-file
+                          Do not require that a spindle.conf file exists. By
+                          default Spindle exits with an error unless
+                          $sysconfdir/spindle/spindle.conf or
+                          $HOME/.spindle/spindle.conf exists (it may be
+                          empty). See INSTALL, section 6.
   --enable-remap-pageone  Controls mmap behavior when replacing executables.
                           Should be false on older linux systems
   --enable-testsuite      Chooses whether to build the Spindle testsuite.
@@ -5775,7 +5782,7 @@ $as_echo "$ac_cv_path_SED" >&6; }
 
 ac_config_headers="$ac_config_headers config.h"
 
-ac_config_files="$ac_config_files src/flux/Makefile src/slurm_plugin/Makefile doc/Makefile testsuite/Makefile Makefile"
+ac_config_files="$ac_config_files src/flux/Makefile src/slurm_plugin/Makefile src/config_helper/Makefile doc/Makefile testsuite/Makefile Makefile"
 
 { $as_echo "$as_me:${as_lineno-$LINENO}: checking whether ln -s works" >&5
 $as_echo_n "checking whether ln -s works... " >&6; }
@@ -17698,6 +17705,20 @@ $as_echo "#define CRASH_DEDUP_ENABLED_BY_DEFAULT 1" >>confdefs.h
 
 fi
 
+# Check whether --enable-require-config-file was given.
+if test "${enable_require_config_file+set}" = set; then :
+  enableval=$enable_require_config_file; enable_require_config_file=$enableval
+else
+  enable_require_config_file=yes
+fi
+
+
+if test "x$enable_require_config_file" = xyes; then :
+
+$as_echo "#define REQUIRE_CONFIG_FILE 1" >>confdefs.h
+
+fi
+
 
 # Check whether --with-gcrypt-dir was given.
 if test "${with_gcrypt_dir+set}" = set; then :
@@ -20131,6 +20152,7 @@ do
     "config.h") CONFIG_HEADERS="$CONFIG_HEADERS config.h" ;;
     "src/flux/Makefile") CONFIG_FILES="$CONFIG_FILES src/flux/Makefile" ;;
     "src/slurm_plugin/Makefile") CONFIG_FILES="$CONFIG_FILES src/slurm_plugin/Makefile" ;;
+    "src/config_helper/Makefile") CONFIG_FILES="$CONFIG_FILES src/config_helper/Makefile" ;;
     "doc/Makefile") CONFIG_FILES="$CONFIG_FILES doc/Makefile" ;;
     "testsuite/Makefile") CONFIG_FILES="$CONFIG_FILES testsuite/Makefile" ;;
     "Makefile") CONFIG_FILES="$CONFIG_FILES Makefile" ;;

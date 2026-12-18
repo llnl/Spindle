@@ -29,6 +29,14 @@ using namespace std;
 #include "config.h"
 #include "spindle_launch.h"
 #include "spindle_debug.h"
+
+// Shown after the options list in --help (the text after the \v separator).
+#if defined(REQUIRE_CONFIG_FILE)
+#define CONFIG_FILE_HELP_NOTE "\vA spindle.conf configuration file is required, and spindle will not run without one.  " \
+   "See INSTALL or 'man spindle' for where it goes; the spindle-config-helper program can generate one."
+#else
+#define CONFIG_FILE_HELP_NOTE "\vSpindle reads options from a spindle.conf file when one exists.  See INSTALL or 'man spindle'."
+#endif
 #include "config_mgr.h"
 #include "config_parser.h"
 
@@ -361,6 +369,7 @@ int parseArgs(int argc, char *argv[], bool inExecutable, std::string &errmsg, Co
    arg_parser.options = argopts;
    arg_parser.parser = parse;
    arg_parser.args_doc = "app_command";
+   arg_parser.doc = CONFIG_FILE_HELP_NOTE;
 
    argflags = ARGP_IN_ORDER;
    if (!inExecutable)
