@@ -57,6 +57,7 @@ KNOWN SPINDLE BUGS / KNOWN LIMITATIONS sections list what the helper cannot fix 
 #include <sstream>
 #include <vector>
 #include <set>
+#include <map>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
@@ -309,6 +310,137 @@ static FsClass effective_class(const MountPoint& mp, const std::vector<MountPoin
    return effective_class(*under, mounts, backing, depth + 1);
 }
 
+// ---- Block devices under a Local-type filesystem ---------------------------------------------
+// An xfs or ext4 filesystem is only as local as the device it sits on: on a network block device
+// (nbd, rbd), or an NVMe-over-fabrics namespace, or a device-mapper volume built on those, the
+// bits cross the network.  So for a mount on a /dev path we walk down to the physical devices:
+//   dm-N, mdN         every device in /sys/block/<name>/slaves must be Local
+//   nvmeXnY[pZ]       /sys/class/nvme/nvmeX/transport must be "pcie"; any other transport
+//                     (rdma, tcp, fc) is Remote
+//   nbdN, rbdN        Remote, by name
+//   anything else     (sdX, vdX, mmcblk...) left as its filesystem type says; iSCSI is not
+//                     detected (no collected system uses it)
+// Unreadable sysfs entries leave the mount Unproven.
+
+// mount point -> "MAJ:MIN", from /proc/self/mountinfo (SPINDLE_CONFIG_HELPER_MOUNTINFO substitutes
+// a file; tests only).  /proc/mounts has no device numbers, mountinfo does.
+static std::map<std::string, std::string> read_mountinfo_devnums()
+{
+   std::map<std::string, std::string> result;
+   const char *o = getenv("SPINDLE_CONFIG_HELPER_MOUNTINFO");
+   std::ifstream in((o && *o) ? o : "/proc/self/mountinfo");
+   std::string line;
+   while (std::getline(in, line)) {
+      std::istringstream iss(line);
+      std::string id, parent, majmin, root, point;
+      if (!(iss >> id >> parent >> majmin >> root >> point))
+         continue;
+      result[decode_mount_field(point)] = majmin;   // later lines shadow earlier ones
+   }
+   return result;
+}
+
+static std::string read_first_line(const std::string& file)
+{
+   std::ifstream in(file);
+   std::string line;
+   std::getline(in, line);
+   return line;
+}
+
+static FsClass worse(FsClass a, FsClass b)
+{
+   if (a == FS_REMOTE || b == FS_REMOTE) return FS_REMOTE;
+   if (a == FS_UNPROVEN || b == FS_UNPROVEN) return FS_UNPROVEN;
+   return FS_LOCAL;
+}
+
+static bool starts_with_digits(const std::string& s, size_t from)
+{
+   return from < s.size() && s[from] >= '0' && s[from] <= '9';
+}
+
+static FsClass block_device_class(const std::string& name, int depth)
+{
+   if (depth > 8 || name.empty())
+      return FS_UNPROVEN;
+
+   if (name.compare(0, 3, "nbd") == 0 && starts_with_digits(name, 3))
+      return FS_REMOTE;
+   if (name.compare(0, 3, "rbd") == 0 && starts_with_digits(name, 3))
+      return FS_REMOTE;
+
+   if ((name.compare(0, 3, "dm-") == 0 && starts_with_digits(name, 3)) ||
+       (name.compare(0, 2, "md") == 0 && starts_with_digits(name, 2))) {
+      std::string dir = sysfs_root() + "/block/" + name + "/slaves";
+      DIR *d = opendir(dir.c_str());
+      if (!d)
+         return FS_UNPROVEN;
+      FsClass result = FS_LOCAL;
+      int count = 0;
+      struct dirent *e;
+      while ((e = readdir(d)) != nullptr) {
+         if (e->d_name[0] == '.') continue;
+         count++;
+         result = worse(result, block_device_class(e->d_name, depth + 1));
+      }
+      closedir(d);
+      return count ? result : FS_UNPROVEN;
+   }
+
+   if (name.compare(0, 4, "nvme") == 0 && starts_with_digits(name, 4)) {
+      // nvme<ctrl>n<ns>[p<part>]: the controller is the leading "nvme<digits>".
+      size_t end = 4;
+      while (starts_with_digits(name, end)) end++;
+      std::string transport = read_first_line(sysfs_root() + "/class/nvme/" + name.substr(0, end) + "/transport");
+      if (transport.empty())
+         return FS_UNPROVEN;
+      return transport == "pcie" ? FS_LOCAL : FS_REMOTE;
+   }
+
+   return FS_LOCAL;   // a plain disk: the filesystem type decides
+}
+
+static void resolve_block_devices(std::vector<MountPoint>& mounts)
+{
+   std::map<std::string, std::string> devnums = read_mountinfo_devnums();
+   for (auto& mp : mounts) {
+      if (mp.cls != FS_LOCAL || mp.device.compare(0, 5, "/dev/") != 0)
+         continue;
+      if (!loop_name(mp.device).empty())
+         continue;   // handled by resolve_loop_devices()
+
+      // MAJ:MIN -> /sys/dev/block/MAJ:MIN, a symlink whose last component is the device name.
+      std::string name;
+      auto it = devnums.find(mp.path);
+      if (it != devnums.end()) {
+         char buf[PATH_MAX];
+         ssize_t n = readlink((sysfs_root() + "/dev/block/" + it->second).c_str(), buf, sizeof(buf) - 1);
+         if (n > 0) {
+            std::string target(buf, n);
+            size_t slash = target.rfind('/');
+            name = (slash == std::string::npos) ? target : target.substr(slash + 1);
+         }
+      }
+      if (name.empty()) {
+         // Fall back to following the device node itself (/dev/mapper/x is a link to ../dm-N).
+         char buf[PATH_MAX];
+         if (realpath(mp.device.c_str(), buf)) {
+            std::string r(buf);
+            name = r.substr(r.rfind('/') + 1);
+         }
+      }
+      if (name.empty())
+         continue;   // cannot see the device: leave the filesystem type to decide
+
+      FsClass c = block_device_class(name, 0);
+      if (c != FS_LOCAL) {
+         mp.cls = c;
+         mp.backing = "device " + name;
+      }
+   }
+}
+
 static void resolve_loop_devices(std::vector<MountPoint>& mounts)
 {
    // Compute every result before storing any, so the order of the mounts cannot matter.
@@ -399,6 +531,7 @@ static std::vector<MountPoint> parse_mounts()
    // again (its upper layer may itself be on a loop-backed mount).  The rule skips mounts that
    // are already Local, so repeating it is harmless.
    apply_root_overlay_rule(mounts);
+   resolve_block_devices(mounts);
    resolve_loop_devices(mounts);
    apply_root_overlay_rule(mounts);
 
@@ -754,14 +887,14 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       if (analysis.mount->cls == FS_REMOTE) {
          analysis.warnings.push_back("Path is on REMOTE filesystem (" + analysis.mount->fstype + ")" +
                                      (analysis.mount->backing.empty() ? "" :
-                                      ", a loop device backed by " + analysis.mount->backing));
+                                      (analysis.mount->backing.compare(0, 7, "device ") == 0 ? ", on " : ", a loop device backed by ") + analysis.mount->backing));
          return analysis;
       }
 
       if (analysis.mount->cls == FS_UNPROVEN) {
          analysis.warnings.push_back("Cannot show the filesystem is node-local (" + analysis.mount->fstype + ")" +
                                      (analysis.mount->backing.empty() ? "" :
-                                      ", a loop device backed by " + analysis.mount->backing));
+                                      (analysis.mount->backing.compare(0, 7, "device ") == 0 ? ", on " : ", a loop device backed by ") + analysis.mount->backing));
          return analysis;
       }
    }
