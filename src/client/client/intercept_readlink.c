@@ -31,6 +31,7 @@ Place, Suite 330, Boston, MA 02111-1307 USA
 
 ssize_t (*orig_readlink)(const char *path, char *buf, size_t bufsiz);
 ssize_t (*orig_readlinkat)(int dirfd, const char *pathname, char *buf, size_t bufsiz);
+ssize_t (*orig_readlink_chk)(const char *path, char *buf, size_t len, size_t buflen);
 
 
 static int fix_local_readlink(char *buf, size_t bufsiz)
@@ -122,6 +123,14 @@ GCC7_ENABLE_WARNING;
    memcpy(buf, resultpath, len);
    debug_printf2("spindle readlink translated %s to %.*s with len %zu\n", path, (int)len, buf, len);
    return len;
+}
+
+ssize_t readlink_chk_wrapper(const char *path, char *buf, size_t len, size_t buflen)
+{
+   /* If the bounds check failed, call the real __readlink_chk to trigger the abort. */
+   if (len > buflen)
+      return orig_readlink_chk(path, buf, len, buflen);
+   return readlink_wrapper(path, buf, len);
 }
 
 ssize_t readlinkat_wrapper(int dirfd, const char *path, char *buf, size_t bufsiz)

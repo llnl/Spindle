@@ -98,6 +98,7 @@ static char *spindlerp_ext_strdup(const char *s)
 }
 
 char* (*orig_realpath)(const char *, char *);
+char* (*orig_realpath_chk)(const char *, char *, size_t);
 
 /*
 The contents of this file were copied and modified from GLIBC's realpath() implementation.
@@ -508,6 +509,14 @@ char *spindle_realpath (const char *name, char *resolved)
    if (result)
       set_errno(0);
    return result;
+}
+
+char *spindle_realpath_chk(const char *name, char *resolved, size_t resolvedlen)
+{
+   /* If the bounds check fails, call the real __realpath_chk to trigger the underlying abort. */
+   if (resolvedlen < PATH_MAX)
+      return orig_realpath_chk(name, resolved, resolvedlen);
+   return spindle_realpath(name, resolved);
 }
 
 #if defined(RPTEST)
