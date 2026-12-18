@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regression test: a filesystem on a loop device is as local as the file that backs it.
 #
-# Seen on Frontier: the root image, 15 ROCm images and 17 Cray PE images are squashfs mounted from
+# Seen on a large HPC system: the root image, 15 ROCm images and 17 Cray PE images are squashfs mounted from
 # /dev/loopN, backed by files on NFS (/rocm, /pe).  Overlays at /opt/rocm-* sit on top.  Before,
 # squashfs was judged by its own type; now a loop device is followed to its backing file
 # (/sys/block/loopN/loop/backing_file) and takes the class of the filesystem holding that file.

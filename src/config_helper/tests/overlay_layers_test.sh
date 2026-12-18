@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regression test: an overlay (other than the root overlay) is as local as ALL its layers.
 #
-# Seen on Frontier: /opt/rocm-* and /opt/cray/pe are overlays whose lower layers are squashfs
+# Seen on a large HPC system: /opt/rocm-* and /opt/cray/pe are overlays whose lower layers are squashfs
 # images (loop devices backed by files on NFS) and whose upper layers are under /run.  Before, every
 # overlay was Unproven, so nothing under them could be used; one with all-local layers is local,
 # and one with a single remote layer is not.  The ROOT overlay is a separate rule (see

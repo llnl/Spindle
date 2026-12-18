@@ -64,7 +64,7 @@ correctness.  That asymmetry is the justification for being conservative.
 the helper runs is assumed unset when Spindle runs, so a path using it is left out, not kept.
 
 **P5. Test hooks, not mocks.**  The helper reads the real machine, but a handful of environment
-variables substitute the mount table, mountinfo, sysfs, the root directory listing and a scan limit,
+variables substitute the mount table, mountinfo, sysfs, the root directory listing and the user and group names,
 so tests can describe machines the test host is not (section 12).  They are not for users.
 
 ## 2. Program flow
@@ -155,7 +155,7 @@ could not tell" call for different user reactions.
 
 - **Local**: ext2, ext3, ext4, xfs, btrfs, zfs, f2fs, tmpfs, ramfs.
 - **Remote**: nfs, nfs4, lustre, gpfs, panfs, ceph, glusterfs, afs, smbfs, cifs, **dvs**, and
-  `fuse.<any of those>` by prefix.  dvs was added from the Frontier data (it was unknown before and
+  `fuse.<any of those>` by prefix.  dvs was added from real node data (it was unknown before and
   was therefore "local").
 - **Unproven**: everything else, including overlay, `fuse` (plain), squashfs, 9p, cvmfs, unknown.
 
@@ -172,12 +172,12 @@ Unproven (the safe direction).
 
 ### 4.2 Why type alone is not enough: the passes
 
-Real systems (data in `workspace-Spindle/*.txt`: rz and cz compute nodes, Frontier) mount things
+Real systems (mount tables collected from three diskless HPC machines, kept outside the repository) mount things
 whose *type* says local but whose *contents* are remote:
 
-- squashfs images on `/dev/loopN`, backed by files on NFS (Frontier: 32 of them, ROCm and Cray PE);
+- squashfs images on `/dev/loopN`, backed by files on NFS (on one system, 32 of them: ROCm and Cray PE images);
 - overlays whose lower layer is such an image;
-- xfs on device-mapper over NVMe (really local on rz/cz/Frontier, but the same layout over NVMe-oF,
+- xfs on device-mapper over NVMe (really local on those systems, but the same layout over NVMe-oF,
   nbd or rbd would be network storage).
 
 So after `classify_filesystem()` a mount can be reclassified by walking what is underneath.  The
@@ -204,7 +204,7 @@ a file on a loop is followed (`effective_class()`, depth limit 8).
 
 Unproven (never Local) if: sysfs has no backing file (detached, unreadable, or the process cannot
 see it), the file is under no known mount, the chain is circular or exceeds depth 8, or the backing
-mount is the loop mount itself.  **Frontier's root image is the circular case**: `/root_ro` is a
+mount is the loop mount itself.  **One system's root image is the circular case**: `/root_ro` is a
 squashfs on `/dev/loop0` backed by `/root_ro_obj/...`, and `/root_ro_obj` is not visible after boot,
 so only `/` covers it, which is the overlay that sits on `/root_ro`.
 
@@ -249,15 +249,15 @@ sandbox).
 
 ### 4.5 The root overlay rule: `apply_root_overlay_rule()`
 
-On rz, cz and Frontier `/` is an overlay:
+On all three collected systems `/` is an overlay:
 
 ```
-/ overlay lowerdir=/sysroot,upperdir=/overlay/rw,workdir=/overlay/work     (rz, cz)
-/ overlay lowerdir=/root_ro,upperdir=/rootfs.rw/upperdir                   (Frontier)
+/ overlay lowerdir=/sysroot,upperdir=/overlay/rw,workdir=/overlay/work     (systems A and B)
+/ overlay lowerdir=/root_ro,upperdir=/rootfs.rw/upperdir                   (system C)
 ```
 
 The upper layer is tmpfs; the lower layer is the boot image and is **not visible** from inside the
-running system (`/sysroot` is not a mount; Frontier's backing file is hidden).  By the layer rule
+running system (`/sysroot` is not a mount; system C's backing file is hidden).  By the layer rule
 (4.6) the root would be Unproven, and then every top-level directory with no mount of its own
 (`/usr/lib64`, `/bin`, `/etc` ...) would drop out of `local-prefix` on exactly the machines the tool
 is aimed at.
@@ -281,7 +281,7 @@ collected systems does this.  The WARNING tells the user to edit the output.
 ### 4.6 Overlay layers: `resolve_overlays()`, `mount_class()`, `layer_class()`, `overlay_option()`
 
 A non-root overlay is only as local as **all** of its layers: every `lowerdir` entry (a `:`-separated
-list, which can be long: Frontier's `/opt/cray/pe` has 17), the `upperdir` and the `workdir`.  A read-
+list, which can be long: system C's `/opt/cray/pe` has 17), the `upperdir` and the `workdir`.  A read-
 only overlay has no upper or work layer and is judged on its lower layers alone.
 
 `layer_class()` classifies one layer by the mount that covers it (recursively through
@@ -387,9 +387,9 @@ writable; 10. the setgid check (5.6); 11. the mount: no mount -> "Cannot determi
 Remote -> "Path is on REMOTE filesystem (...)"; Unproven -> "Cannot show the filesystem is
 node-local (...)", each with the `backing_phrase()` suffix.
 
-For python-prefix (`check_for_python`): must exist; writable-subdirectory scan (section 8);
-installation prefixes must contain `bin/python` or `bin/python3`; no writability or mount check (a
-python path is only read, and local-prefix is a separate concern).
+For python-prefix (`check_for_python`): must exist;
+installation prefixes must contain `bin/python` or `bin/python3`; no writability check (a python path
+is only read).  The mount is looked up but adds no warning; `python_doubts()` (8.4) uses it.
 
 ### 5.6 Why the helper does not replicate `spindle_mkdir()`
 
@@ -425,7 +425,7 @@ Why `TMPDIR` is only the *default*: if the user configured their own commpaths/c
 analyzed as given (section 7).  The recommended path is also the fallback when every configured entry
 was rejected, with "No usable paths found, using ...".
 
-Why a local-by-type `/tmp` can still be rejected: `/tmp` on rz/cz is a tmpfs, but on a node where it
+Why a local-by-type `/tmp` can still be rejected: `/tmp` on systems A and B is a tmpfs, but on a node where it
 is on an unproven overlay or an invisible root, it is correctly rejected.
 
 ## 7. Printing one setting: `output_path_option`
@@ -439,8 +439,9 @@ A lambda inside `generate_default_config()`.  For one option:
    A trailing `:` needs an explicit extra count: the loop stops after passing the last colon and
    never visits the empty tail.
 4. Split into good and bad by which warnings are critical.  Unexpandable paths are critical for every
-   option.  Python: no bin/python (installation prefixes only), nonexistent, writable subdirectory,
-   unwritable parent.  Others: parent not writable, existing but unwritable, no/Remote/Unproven
+   option.  Python: no bin/python (installation prefixes only), nonexistent, unwritable parent; then
+   `python_doubts()` (8.4): under the user's or a group's name, or not on a remote filesystem.  A
+   user-written entry with doubts is kept, with a WARNING.  Others: parent not writable, existing but unwritable, no/Remote/Unproven
    filesystem.
 5. Comment on what was left out, with severity by origin: discovered python path -> NOTE "Skipped";
    compiled-in default -> NOTE "Not including default entry" (otherwise `/usr/lib/python`, which
@@ -448,8 +449,7 @@ A lambda inside `generate_default_config()`.  For one option:
    **Limit:** the merged value cannot tell a default entry from one the user also wrote, so a user
    entry equal to a default is treated as a default.
 6. If nothing good is left and this is commpaths/cachepaths, fall back to the recommended path.
-7. Comments on kept entries: setgid, "will be created", space in a commpath, an incomplete python
-   scan.
+7. Comments on kept entries: setgid, "will be created", space in a commpath.
 8. Describe each filesystem the kept entries are on: one line per distinct mount, naming its
    entries, in order of first appearance; a single filesystem keeps the original wording
    (`# commpaths: Local xfs filesystem, 900GB available`) for compatibility.  Entries on no known mount
@@ -482,7 +482,7 @@ directories (`/opt/nersc/pymon`, a `site-packages`) with normally no `bin/`.  Sp
 python-prefix entry as a plain path prefix selecting files to cache (`parse_python_prefixes`,
 `src/client/client/client.c`), so module directories are valid entries.  Originally every entry had to
 contain `bin/python*`, silently dropping module directories while still printing "Added X from
-Python discovery" (the Perlmutter bug).  Module directories are now exempt from the `bin/python*`
+Python discovery" (seen on a NERSC system).  Module directories are now exempt from the `bin/python*`
 test (only that test) and must still exist and be directories.  A directory that is `sys.prefix` for
 one python but only a `sys.path` entry for another counts as an installation (`install_prefixes`).
 
@@ -495,30 +495,63 @@ Sorted by length so parents are met first.  User-configured entries are de-dupli
 discovered ones only on an exact resolved match (a harmless leftover: a user entry nested inside a
 discovered one is kept as well).
 
-### 8.4 The writable-subdirectory rule: `find_writable_subdirectory()`
+### 8.4 Not suggesting a python that probably should not be cached: `python_doubts()`
 
-Requirement from the 2026-12-11 meeting: Spindle cannot cache a python path whose subdirectories can
-change, so such a path must be excluded with an explanation.  Implementation: an iterative walk (no
-recursion, so depth cannot blow the stack) that does not follow symlinks (`lstat`; no cycles, no
-escape onto another filesystem by link), tests each subdirectory with `access(W_OK)`, and stops at the
-first writable one, which is named in the reason.  The candidate itself is not tested.  Results are
-cached per path because `analyze_path()` is called several times per entry.
+Decided at the 2026-12-18 meeting, replacing a recursive writable-subdirectory scan (history below).
+Two cheap heuristics, either of which may be wrong; being wrong in the "leave it out" direction is
+acceptable for this tool and its audience (dozens of users).  `python_doubts()` returns the reasons
+(empty if none) for one entry; `output_path_option` decides what to do with them.
 
-**Scan limit.**  Stops after 10,000 directories (`SPINDLE_CONFIG_HELPER_SCAN_LIMIT` overrides).  An
-unlimited scan of the system anaconda tree (`/collab/usr/gapps/python/...`) ran for over four minutes
-and hung `make check`.  At the limit the entry is **kept** with a NOTE that the search was incomplete.
-Measured in the sandbox: ~1 s at 2,000 directories, ~7.5 s at 10,000.  Consequences:
+**(a) The user's or a group's name is a whole component of the path** (`current_user_names()`,
+`user_name_in_path()`).  Matt's worry: a user builds their own python under their home directory (or
+`/usr/workspace`, `/p/vast1` at LLNL).  Its files may be writable, or read-only now but replaced
+during a run, so caching them is unsafe.  Which directories are writable is site-specific, and
+digging into how `module` finds python was judged high-effort, low-reward.  A user's own python
+almost always lives under a directory that carries their name or their group's; a system python
+(`/usr/bin`, `/collab/usr/gapps/...`) carries neither.  `$HOME` is not special-cased: no multiuser
+system has a user name that is not part of it.
+- Names come from the calls underneath `whoami` and `groups`: `getpwuid(geteuid())`, and `getegid()`
+  plus `getgroups()` through `getgrgid()`.  Not `$USER`: only a convention, wrong after `su`/`sudo`.
+  A group id with no name (the sandbox maps its extra groups to 65534) is skipped.
+- Whole components, case-sensitive.  A user named `bin` is unlucky, but `/usr/bin/python3` must not
+  be excluded for everyone else; `alicex` does not match `alice`; `Alice` does not match `alice`.
+- Both the resolved and the expanded path are tested.
+- Test hook `SPINDLE_CONFIG_HELPER_NAMES` (`:`-separated) replaces the lookup.  Without it results
+  depend on who runs the tests and where: a scratch directory under the user's home would match, and
+  containers often run as root or as a user with no passwd entry.
 
-- The walk is depth-first from a stack, so the first 10,000 directories come from a few deep branches
-  (`pkgs/` in anaconda).  A writable directory in an unvisited branch is missed.  Breadth-first
-  order, a larger limit, or a louder NOTE are the open options.
-- Common big trees therefore hit the limit; the output is honest about it but the check is not
-  strong there.
-- As root, `access(W_OK)` is true for everything, so every python path with any subdirectory would be
-  excluded.  The helper is not meant to run as root; no special handling.
-- "Writable" means by the user running the helper.  A group-writable subdirectory of a shared
-  install excludes the path even though only the owner can change it.  Whether that is the intended
-  meaning is a policy question for the meeting.
+**(b) The path is not on a remote filesystem.**  Spindle caches to avoid reading a remote filesystem
+many times.  A python on a Local filesystem has no need of that ("no need to cache"); one that is
+Unproven is not shown to be remote and probably does not need it either ("so it may not need
+caching").  A path under no known mount counts as Unproven.  This is the one place python-prefix
+consults the mount table: `analyze_path()` now looks the mount up for python entries too, adding no
+warning, and `python_doubts()` reads `PathAnalysis::mount`.  `sys.path` module directories follow the
+same rule as installation prefixes.  On the machine this was written on, the system anaconda tree
+is on NFS and so is suggested.
+
+**What happens to an entry depends on who asked for it** (same split as P2):
+- discovered or compiled-in default entry with a doubt: **left out**, with a NOTE
+  (`Skipped X from Python discovery: <reasons>`, or `Not including default entry X: <reasons>`);
+  several reasons are joined with "; and ";
+- an entry the **user wrote** in `spindle.conf`: examined but **kept**, with
+  `WARNING: Kept X, but <reasons>`.  The scenario: a user populates `spindle.conf` wrongly, runs the
+  helper, accepts the output unmodified and sends the file with a bug report.  The warning in the
+  output shows what the helper saw, and which unprovable path it accepted, which is a starting point
+  for diagnosing the problem.  The warning does not tell the user to edit the file: the audience is
+  sophisticated and the output is already editable.  A user entry equal to a compiled-in default is
+  treated as a default (the merged value cannot tell them apart).
+
+Limits: a user or group name that is also an ordinary directory name (`users`, `local`, `python`)
+excludes every path containing it.  A user's python under a neutral name on a remote filesystem is
+suggested.  Nothing checks permissions.  Unproven includes plain `fuse` and anything the walks could
+not resolve, so a python on a filesystem the helper cannot classify is left out.
+
+**History.**  An earlier requirement (2026-12-11) was to scan each candidate recursively and exclude it
+if any subdirectory was writable by the user (`find_writable_subdirectory()`).  It was removed at the
+2026-12-18 meeting: an unlimited scan of the system anaconda tree ran for over four minutes and hung
+`make check`; a 10,000-directory limit made it ~7 s per run and still only partial on big installs.
+The lesson recorded here: a check that cannot finish on the tree it is meant for is worse than a
+cheap heuristic.
 
 ## 9. local-prefix
 
@@ -542,7 +575,7 @@ nor under `/var`, so only looking downward calls `/var` local; or (b) any non-Lo
 the prefix, tested with a trailing-slash prefix so `/data` does not match a mount at `/data2`.
 Bind mounts are not considered (`/proc/mounts` does not distinguish them; user decision, out of
 scope).  Consequence of the three-state change: because Unproven counts here, a top-level directory
-with a `fuse` mount anywhere below it is dropped.  On rz/cz that drops `/run` (the cxi device-node
+with a `fuse` mount anywhere below it is dropped.  On systems A and B that drops `/run` (the cxi device-node
 mounts are type `fuse`), and on every node `/var`, `/usr`, `/etc`, `/opt`, `/g`, `/p`, `/collab` have
 NFS at or under them.  This is by design: the cost is only that Spindle may cache files under them.
 
@@ -619,7 +652,7 @@ Environment variables, test-only:
 | `SPINDLE_CONFIG_HELPER_MOUNTINFO` | `/proc/self/mountinfo` |
 | `SPINDLE_CONFIG_HELPER_SYSFS` | `/sys` (loop backing files, `slaves`, nvme transport, `/sys/dev/block`) |
 | `SPINDLE_CONFIG_HELPER_ROOT` | `/` when listing top-level names for local-prefix |
-| `SPINDLE_CONFIG_HELPER_SCAN_LIMIT` | the 10,000-directory python scan limit |
+| `SPINDLE_CONFIG_HELPER_NAMES` | the current user and group names (python user/group heuristic) |
 
 Why hooks and not real mounts: an ordinary user cannot mount NFS, create symlinks under `/`, or make
 a loop device, and the tests must run on machines that have none of these.  The hooks make the tests
@@ -631,7 +664,7 @@ from the tree; about four minutes in the sandbox, mostly python discovery on thi
 
 | Script | Covers |
 |---|---|
-| `python_prefix_test.sh` | module directories, "Added" notes, files on sys.path, bogus PYTHONHOME, a space in PYTHONHOME, writable-subdirectory exclusion and scan limit (real python, scratch trees) |
+| `python_prefix_test.sh` | module directories, "Added" notes, files on sys.path, bogus PYTHONHOME, a space in PYTHONHOME, the user/group-name heuristic (real python for sections 1-6, stand-in interpreters for 7-8) |
 | `local_prefix_test.sh` | defaults versus user entries, a remote mount under `/var`, NFS root |
 | `dropped_paths_test.sh` | every dropped path is reported, with the right severity |
 | `unusable_paths_test.sh` | unset variable, empty value, unwritable directory, no known mount, only `/` covering, `/dev/shm` |
@@ -690,10 +723,11 @@ Paths
   existing directory is not checked; the helper only tests writability).
 
 python-prefix
-- The writable scan is partial on large trees (8.4); depth-first bias; root is special; "writable by
-  me" is the definition.
-- A python on a path that is network-mounted is kept (python-prefix has no mount check); it is read
-  by Spindle, not written, and caching it is the point.
+- The heuristics (8.4) can exclude a good python (a group called `users`, or one on a filesystem the
+  helper cannot classify) and suggest a bad one (a user's python under a neutral name on NFS).  They
+  look at no permissions.
+- A python on a remote filesystem is kept: caching it is the point.  One on a local or unproven
+  filesystem is left out (8.4), which may be wrong for an unproven one.
 
 Environment and tooling
 - Python discovery uses `which` and the user's `PATH`.
@@ -707,7 +741,7 @@ Environment and tooling
 
 Roughly in order; each corresponds to a commit on branch `config_helper` and a regression test.
 
-1. Perlmutter report (Nick, 2026-12-04): `python-prefix` omitted `/opt/nersc/pymon` while the note
+1. A bug report from a NERSC system (2026-12-04): `python-prefix` omitted `/opt/nersc/pymon` while the note
    said it was added.  Led to module_paths (8.2), reporting after filtering, directory-only entries.
 2. Remote-list guesses: the original `is_remote_filesystem()` listed a few remote types and called
    the rest local; this was the root of the Stage A redesign.
@@ -718,12 +752,13 @@ Roughly in order; each corresponds to a commit on branch `config_helper` and a r
    (3), ssh test stack arrays and hostname quoting (10), unquoted interpreter path (8.1).
 7. `wordexp()` replaced by Spindle's `parse_location_noerr()` (5.1).
 8. Each of the following was decided at a meeting and implemented: exit 255 after CRITICAL (11),
-   setgid warning (5.6), the three-state classification and Stage B walks (4), the python writable-
-   subdirectory exclusion (8.4), the man page rewrite (short, inclusion rules only).
-9. Real node data (rz1039, cz1007, Frontier) drove the loop walk (Frontier's NFS-backed images), the
+   setgid warning (5.6), the three-state classification and Stage B walks (4), the python heuristics
+   (user/group name, filesystem; 8.4; they replaced a recursive writable-subdirectory scan), the man
+   page rewrite.
+9. Real node data (three systems, called A, B and C in this document) drove the loop walk (system C's NFS-backed images), the
    `dvs` type, the root-overlay exception (all three roots are overlays with a hidden lower layer),
    and the extra ignored pseudo-filesystems.  Converting that data into anonymized test fixtures is
-   on hold pending agreement from Nick for the Frontier file.
+   shelved at the 2026-12-18 meeting: the data stays outside the repository.
 
 Lessons worth keeping: (a) the first draft of several claims was wrong until run; read the code, then
 run it; (b) a fake `rootfs` root type in the tests was convenient and became wrong once only proven

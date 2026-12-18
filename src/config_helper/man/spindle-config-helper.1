@@ -107,8 +107,19 @@ directories that only hold modules (found on
 need no
 .IR bin/ ;
 .IP \(bu 2
-has no subdirectory the user can write, because Spindle cannot cache such
-a directory.
+if the helper found it (or it is a default), has no path component equal to
+your user name or to one of your group names, because such a directory is
+probably your own installation, whose files can change while a job runs;
+.IP \(bu 2
+if the helper found it (or it is a default), is on a remote filesystem: a
+Python on a node-local filesystem has no need of caching, and one that is not
+shown to be remote probably does not either.
+.PP
+Entries you write yourself in
+.I spindle.conf
+are checked the same way but are kept; a
+.B WARNING
+says what the helper found.
 .PP
 Entries come from the
 .B PYTHONHOME
@@ -117,8 +128,6 @@ environment variable, the system Python (its
 and
 .BR sys.path ),
 and the configuration.
-A very large tree is only partly searched for writable subdirectories; the
-output says so.
 .SS local\-prefix
 These are directories Spindle does not cache.
 The value contains
@@ -249,8 +258,8 @@ Directory listed in place of
 for
 .BR local\-prefix .
 .TP
-.B SPINDLE_CONFIG_HELPER_SCAN_LIMIT
-Number of directories searched for writable subdirectories (default 10000).
+.B SPINDLE_CONFIG_HELPER_NAMES
+Colon-separated names used in place of the current user and group names.
 .PP
 The tests run with
 .BR "make check" .

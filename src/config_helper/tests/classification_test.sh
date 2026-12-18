@@ -9,13 +9,13 @@
 # Before, anything not on the remote list (dvs, squashfs, a made-up type) counted as local, and
 # every overlay was forced local.
 #
-# One exception, the ROOT OVERLAY RULE.  Diskless compute nodes (rzadams, tuolumne, Frontier)
+# One exception, the ROOT OVERLAY RULE.  Diskless compute nodes (seen on three HPC systems)
 # mount "/" as an overlay whose lower layer (the boot image) is not visible and whose upper layer
 # is on tmpfs.  An overlay at "/" whose upper layer is on a Local filesystem is assumed local,
 # and the output carries a WARNING saying so.  Any other overlay stays Unproven.
 #
 # Fake machine (SPINDLE_CONFIG_HELPER_MOUNTS and SPINDLE_CONFIG_HELPER_ROOT), under $WORK:
-#     /                 overlay, upperdir=$WORK/rw          (the rzadams / tuolumne shape)
+#     /                 overlay, upperdir=$WORK/rw          (the shape seen on two of them)
 #     $WORK/rw          tmpfs                               (the upper layer, node-local)
 #     $WORK/ssd         xfs      $WORK/ram ramfs      $WORK/bt btrfs
 #     $WORK/dvs         dvs      $WORK/nfs nfs

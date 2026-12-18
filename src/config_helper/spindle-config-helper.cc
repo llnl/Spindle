@@ -69,6 +69,8 @@ KNOWN SPINDLE BUGS / KNOWN LIMITATIONS sections list what the helper cannot fix 
 #include <fcntl.h>
 #include <time.h>
 #include <dirent.h>
+#include <pwd.h>
+#include <grp.h>
 #include <errno.h>
 #include <mpi.h>
 
@@ -209,7 +211,7 @@ static std::string decode_mount_field(const std::string& field)
    return out;
 }
 
-// The root overlay rule.  Diskless compute nodes (rzadams, tuolumne, Frontier) mount "/" as an
+// The root overlay rule.  Diskless compute nodes (seen on three HPC systems) mount "/" as an
 // overlay whose lower layer is the boot image (lowerdir=/sysroot or /root_ro) and whose upper
 // layer is node-local RAM (upperdir=/overlay/rw on a tmpfs).  The lower layer is not visible
 // from inside the running system, so it cannot be classified; refusing it would leave every
@@ -299,7 +301,7 @@ static std::string loop_backing_file(const std::string& name)
 // The class a mount really has, following loop devices.  A filesystem on a loop device lives in
 // a file, so it is exactly as local as the file's filesystem, whatever its own type says: a
 // squashfs image on NFS is remote, an ext4 image on NFS is remote, an image under a tmpfs is
-// local.  (Frontier mounts its root image and 32 ROCm and PE images this way.)  A backing file
+// local.  (One system mounts its root image and 32 ROCm and PE images this way.)  A backing file
 // that cannot be read, or that lies under no known mount, or a chain that loops or is too deep,
 // leaves the mount Unproven.  Mounts that are not on loop devices keep their own class.
 static FsClass effective_class(const MountPoint& mp, const std::vector<MountPoint>& mounts,
@@ -833,68 +835,79 @@ static const MountPoint* find_mount_for_path(const std::string& resolved_path,
    return nullptr;
 }
 
-// ---- Writable subdirectories of a python path --------------------------------------------------
-// Walk the directory tree under root (not following symlinks, so there are no cycles and no
-// escapes onto other filesystems by link) and report the first subdirectory this user can write.
-// root itself is not tested: only subdirectories count.  The walk stops after a fixed number of
-// directories, because a python prefix on a network filesystem can be huge; then the entry is
-// kept, with a note that the search was incomplete.  The limit can be lowered for tests with
-// SPINDLE_CONFIG_HELPER_SCAN_LIMIT.  Results are cached: analyze_path() is called more than once
-// per entry.  (Note: as root, access(W_OK) is always true, so every python path with a
-// subdirectory would be left out.)
-struct WritableScan {
-   std::string writable;    // first writable subdirectory found, or empty
-   bool truncated;          // the limit was reached before the whole tree was seen
-   size_t visited;
-   WritableScan() : truncated(false), visited(0) {}
-};
-
-static WritableScan find_writable_subdirectory(const std::string& root)
+// ---- Does a python path look like the user's own? ----------------------------------------------
+// Heuristic (decided at the 2026-12-18 meeting): a python installation found by discovery is NOT
+// suggested for python-prefix if a component of its path is the current user's name or the name of
+// one of the user's groups.  Reasoning: a python the user built or installed themselves lives in a
+// directory that carries their name (their home directory, /usr/workspace/<user>, /p/vast1/<user>,
+// a project directory named for the group), and its files can be written or replaced while a job
+// runs, so caching them is unsafe.  A system python (/usr/bin, /collab/usr/gapps/...) normally
+// carries neither.  The rule is deliberately cheap and may be wrong in both directions: it does not
+// look at permissions, and it needs no list of site-specific directories (that knowledge is
+// site-specific; scanning the tree for writable directories was tried and removed, it is slow on
+// big installations).
+//
+// Whole path components only, compared case-sensitively: a user named "bin" is unlucky, but
+// "/usr/bin/python3" must not be excluded for anyone else.
+//
+// Names come from the same sources as whoami and groups: the effective uid through getpwuid(), and
+// the effective gid plus the supplementary groups through getgroups() and getgrgid() (not $USER,
+// which is only a convention and is wrong after su or sudo).  A group id with no name (the sandbox
+// maps its extra groups to 65534, which has none) is skipped.
+// SPINDLE_CONFIG_HELPER_NAMES, a ':'-separated list, replaces the lookup; it exists only so tests
+// do not depend on who runs them (a scratch directory under the user's own home would otherwise
+// match, and a container may run as root).
+static std::set<std::string> current_user_names()
 {
-   static std::map<std::string, WritableScan> cache;
-   auto cached = cache.find(root);
-   if (cached != cache.end())
-      return cached->second;
+   std::set<std::string> names;
 
-   size_t limit = 10000;
-   const char *lim = getenv("SPINDLE_CONFIG_HELPER_SCAN_LIMIT");
-   if (lim && *lim && atol(lim) > 0)
-      limit = (size_t) atol(lim);
-
-   WritableScan result;
-   std::vector<std::string> pending;
-   pending.push_back(root);
-   while (!pending.empty() && result.writable.empty()) {
-      std::string dir = pending.back();
-      pending.pop_back();
-      if (result.visited >= limit) {
-         result.truncated = true;
-         break;
+   const char *override = getenv("SPINDLE_CONFIG_HELPER_NAMES");
+   if (override) {
+      size_t pos = 0;
+      std::string all(override);
+      while (pos <= all.size()) {
+         size_t end = all.find(':', pos);
+         if (end == std::string::npos) end = all.size();
+         if (end > pos) names.insert(all.substr(pos, end - pos));
+         pos = end + 1;
       }
-      result.visited++;
-
-      DIR *d = opendir(dir.c_str());
-      if (!d)
-         continue;
-      struct dirent *e;
-      while ((e = readdir(d)) != nullptr) {
-         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
-            continue;
-         std::string child = dir + (dir == "/" ? "" : "/") + e->d_name;
-         struct stat st;
-         if (lstat(child.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
-            continue;
-         if (access(child.c_str(), W_OK) == 0) {
-            result.writable = child;
-            break;
-         }
-         pending.push_back(child);
-      }
-      closedir(d);
+      return names;
    }
 
-   cache[root] = result;
-   return result;
+   struct passwd *pw = getpwuid(geteuid());
+   if (pw && pw->pw_name && *pw->pw_name)
+      names.insert(pw->pw_name);
+
+   std::vector<gid_t> gids;
+   gids.push_back(getegid());
+   int n = getgroups(0, nullptr);
+   if (n > 0) {
+      std::vector<gid_t> list(n);
+      n = getgroups(n, list.data());
+      for (int i = 0; i < n; i++)
+         gids.push_back(list[i]);
+   }
+   for (gid_t g : gids) {
+      struct group *gr = getgrgid(g);
+      if (gr && gr->gr_name && *gr->gr_name)
+         names.insert(gr->gr_name);
+   }
+   return names;
+}
+
+// The user or group name that is a whole component of path, or "" if there is none.
+static std::string user_name_in_path(const std::string& path, const std::set<std::string>& names)
+{
+   size_t pos = 0;
+   while (pos < path.size()) {
+      size_t end = path.find('/', pos);
+      if (end == std::string::npos) end = path.size();
+      std::string component = path.substr(pos, end - pos);
+      if (!component.empty() && names.count(component))
+         return component;
+      pos = end + 1;
+   }
+   return "";
 }
 
 struct PathAnalysis {
@@ -907,6 +920,41 @@ struct PathAnalysis {
 
    PathAnalysis(const std::string& orig) : original(orig), is_ok(false), mount(nullptr) {}
 };
+
+// Reasons a python-prefix entry is probably not worth suggesting (empty if none).  Two cheap
+// heuristics, decided at the 2026-12-18 meeting; both may be wrong, which is acceptable for this tool:
+//   * the path carries the user's or a group's name: probably the user's own installation, whose
+//     files can change while a job runs (see current_user_names());
+//   * Spindle caches to avoid hitting a REMOTE filesystem, so a python that is not on one gains
+//     nothing: Local ("no need to cache") or Unproven (not shown to be remote, so it may not need
+//     caching).  A path under no known mount counts as Unproven.
+// The caller decides what to do: a discovered or default entry is left out; an entry the user
+// wrote is kept, with a WARNING repeating these reasons, so that a spindle.conf sent in with a bug
+// report shows what the helper saw.  The texts are written to follow "Kept X, but " and
+// "Skipped X from Python discovery: ".
+static std::vector<std::string> python_doubts(const PathAnalysis& a, const std::set<std::string>& names)
+{
+   std::vector<std::string> doubts;
+
+   std::string who = user_name_in_path(a.resolved, names);
+   if (who.empty())
+      who = user_name_in_path(a.expanded, names);
+   if (!who.empty())
+      doubts.push_back("the path contains \"" + who + "\" (your user or group name), so this is "
+                       "probably your own Python installation, whose files can change while a job runs");
+
+   const MountPoint *m = a.mount;
+   if (m && m->cls == FS_LOCAL)
+      doubts.push_back("it is on a node-local filesystem (" + m->fstype + ")" + backing_phrase(*m) +
+                       ", no need to cache");
+   else if (m && m->cls == FS_UNPROVEN)
+      doubts.push_back("it is not shown to be on a remote filesystem (" + m->fstype + ")" +
+                       backing_phrase(*m) + ", so it may not need caching");
+   else if (!m)
+      doubts.push_back("its filesystem is unknown, so it is not shown to be remote and may not need caching");
+
+   return doubts;
+}
 
 // Despite the name, this returns the nearest EXISTING ancestor of path (path itself if it exists),
 // not a writable one; the caller tests that directory with access(W_OK).  A missing commpath is
@@ -1026,19 +1074,6 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       }
    }
 
-   // A python path whose subdirectories this user can write cannot be cached by Spindle: the
-   // files may change under it.  (Spindle's rule, from the maintainers; see the feature request in
-   // the post-meeting notes.)  Reported as a critical warning, so the entry is left out.
-   if (check_for_python && path_exists) {
-      WritableScan scan = find_writable_subdirectory(analysis.resolved);
-      if (!scan.writable.empty())
-         analysis.warnings.push_back("Contains a writable subdirectory (" + scan.writable +
-                                     "); Spindle cannot cache python paths with writable subdirectories");
-      else if (scan.truncated)
-         analysis.warnings.push_back("Stopped looking for writable subdirectories after " +
-                                     std::to_string(scan.visited) + " directories");
-   }
-
    // Special validation for Python prefix
    if (check_for_python && path_exists) {
       // Check for bin/python or bin/python3
@@ -1073,6 +1108,11 @@ static PathAnalysis analyze_path(const std::string& path, const std::vector<Moun
       if (stat(creator.c_str(), &gst) == 0 && S_ISDIR(gst.st_mode) && (gst.st_mode & S_ISGID))
          analysis.warnings.push_back("Directory has the setgid bit set");
    }
+
+   // python-prefix entries only need the mount to be looked up: output_path_option() applies the
+   // python rules (python_doubts()), so no warning is added here.
+   if (check_for_python)
+      analysis.mount = find_mount_for_path(analysis.resolved, mounts);
 
    // Find mount point (only for cache/comm paths, not python prefix)
    if (!check_for_python) {
@@ -1316,7 +1356,7 @@ struct PythonDiscoveryResult {
    std::vector<std::string> warnings;
    std::vector<std::string> notes;
 
-   // Why this exists (bug seen on Perlmutter, Dec 2026):
+   // Why this exists (bug seen on a NERSC system, Dec 2026):
    //
    // Discovery collects two different kinds of directory:
    //   * installation prefixes: sys.prefix of each python we ran, e.g. /usr.  These have
@@ -2003,6 +2043,18 @@ static bool generate_default_config(const ConfigMap& confmap,
          }
       }
 
+      std::set<std::string> user_names = check_python ? current_user_names() : std::set<std::string>();
+
+      // Compiled-in default entries, to tell them from entries the user wrote.  (The merged value
+      // cannot distinguish a user entry that equals a default; that counts as a default.)
+      std::set<std::string> default_entries;
+      {
+         auto opt = getOptionsByID().find(config_id);
+         if (opt != getOptionsByID().end() && opt->second.default_value)
+            default_entries = split_path_list(opt->second.default_value);
+      }
+      std::vector<std::pair<std::string, std::string>> kept_doubts;   // user-written python entries kept despite doubts
+
       // Separate usable from unusable paths
       std::vector<std::string> good_paths, bad_paths;
       std::vector<std::string> bad_reasons;  // parallel to bad_paths
@@ -2042,7 +2094,6 @@ static bool generate_default_config(const ConfigMap& confmap,
                if (is_module_dir && warning.find("No bin/python") != std::string::npos)
                   continue;
                if (warning.find("No bin/python") != std::string::npos ||
-                   warning.find("Contains a writable subdirectory") != std::string::npos ||
                    warning.find("Path does not exist") != std::string::npos ||
                    warning.find("parent directory is not writable") != std::string::npos) {
                   has_critical_issues = true;
@@ -2065,6 +2116,26 @@ static bool generate_default_config(const ConfigMap& confmap,
             }
          }
 
+         // python-prefix heuristics (python_doubts()).  A discovered or default entry that fails
+         // is left out.  An entry the user wrote is examined too, but KEPT, with a WARNING below.
+         if (check_python && !has_critical_issues) {
+            std::vector<std::string> doubts = python_doubts(analyses[i], user_names);
+            if (!doubts.empty()) {
+               std::string joined;
+               for (const auto& d : doubts)
+                  joined += (joined.empty() ? "" : "; and ") + d;
+               std::string stripped = path_list[i];
+               while (stripped.size() > 1 && stripped.back() == '/') stripped.pop_back();
+               bool user_written = !discovered_in_list.count(path_list[i]) && !default_entries.count(stripped);
+               if (user_written) {
+                  kept_doubts.push_back(std::make_pair(path_list[i], joined));
+               } else {
+                  has_critical_issues = true;
+                  reason = joined;
+               }
+            }
+         }
+
          if (has_critical_issues) {
             bad_paths.push_back(path_list[i]);
             bad_reasons.push_back(reason);
@@ -2073,16 +2144,8 @@ static bool generate_default_config(const ConfigMap& confmap,
          }
       }
 
-      // A kept python path whose writable-subdirectory search hit the limit was only partly checked.
-      if (check_python) {
-         for (size_t i = 0; i < path_list.size(); i++) {
-            if (std::find(good_paths.begin(), good_paths.end(), path_list[i]) == good_paths.end())
-               continue;
-            for (const auto& warning : analyses[i].warnings)
-               if (warning.find("Stopped looking for writable subdirectories") == 0)
-                  comments.push_back("NOTE: " + path_list[i] + ": " + warning + "; the rest was not checked");
-         }
-      }
+      for (const auto& kd : kept_doubts)
+         comments.push_back("WARNING: Kept " + kd.first + ", but " + kd.second);
 
       // Report what discovery contributed, now that we know which paths survived.
       if (config_id == confPythonPrefix) {
@@ -2102,12 +2165,6 @@ static bool generate_default_config(const ConfigMap& confmap,
       //   * anything else, i.e. spindle.conf or the command line: a WARNING, because something
       //     that was requested is missing from the output.
       // (The same defaults-versus-user distinction is made for local-prefix, below.)
-      std::set<std::string> default_entries;
-      {
-         auto opt = getOptionsByID().find(config_id);
-         if (opt != getOptionsByID().end() && opt->second.default_value)
-            default_entries = split_path_list(opt->second.default_value);
-      }
       for (size_t i = 0; i < bad_paths.size(); i++) {
          // Compare without a trailing '/', as split_path_list does for the defaults.
          std::string stripped = bad_paths[i];
@@ -2275,7 +2332,7 @@ static bool generate_default_config(const ConfigMap& confmap,
       // spindle.conf (system or user) added.  The two cannot be told apart by looking at the
       // merged string, so compare against the compiled-in default.
       //
-      // Why this matters (bug seen on Perlmutter, Dec 2026): the code used to treat every entry
+      // Why this matters (bug seen on a NERSC system, Dec 2026): the code used to treat every entry
       // that generate_localprefix() had not produced as "user added".  The default "/var/" is
       // deliberately not generated when a remote filesystem is mounted under /var, and the
       // default "$TMPDIR" is never a top-level directory name, so both were reported as

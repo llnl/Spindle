@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regression test for how spindle-config-helper builds its local-prefix line.
 #
-# Bug (Perlmutter, Dec 2026): the output said
+# Bug (a NERSC system, Dec 2026): the output said
 #     # WARNING: User-specified path has remote mounts underneath: /var
 # and then listed /var/ in local-prefix anyway.  /var/ is one of Spindle's compiled-in default
 # entries, not something the user specified, and a path the helper has just flagged as having a

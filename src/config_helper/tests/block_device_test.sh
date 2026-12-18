@@ -1,6 +1,6 @@
 #!/bin/sh
 # Regression test: a Local-type filesystem (xfs, ext4) is only as local as the block device
-# under it.  Seen on rzadams, tuolumne and Frontier: /l/ssd and /mnt/persistent are xfs on a
+# under it.  Seen on three HPC systems: /l/ssd and /mnt/persistent are xfs on a
 # device-mapper volume over pcie NVMe drives (really local).  The same layout over NVMe-oF, or on
 # nbd or rbd, is network storage that a type check alone calls local.
 #
