@@ -56,6 +56,7 @@ struct spindle_binding_t spindle_bindings[] = {
    { "readlink", (void **) &orig_readlink, "readlink_wrapper", (void *) readlink_wrapper },
    { "readlinkat", (void **) &orig_readlinkat, "readlinkat_wrapper", (void *) readlinkat_wrapper },
    { "__readlink_chk", (void **) &orig_readlink_chk, "readlink_chk_wrapper", (void *) readlink_chk_wrapper },
+   { "__readlinkat_chk", (void **) &orig_readlinkat_chk, "readlinkat_chk_wrapper", (void *) readlinkat_chk_wrapper },
    { "realpath", (void **) &orig_realpath, "spindle_realpath", (void *) spindle_realpath },
    { "__realpath_chk", (void **) &orig_realpath_chk, "spindle_realpath_chk", (void *) spindle_realpath_chk },
    { "dlerror", (void **) &orig_dlerror, "dlerror_wrapper", (void *) dlerror_wrapper },   
