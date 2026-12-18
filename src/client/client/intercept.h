@@ -41,6 +41,8 @@ extern int (*orig_execlp)(const char *path, const char *arg, ...);
 extern int (*orig_execle)(const char *path, const char *arg, ...);
 extern ssize_t (*orig_readlink)(const char *path, char *buf, size_t bufsiz);
 extern ssize_t (*orig_readlinkat)(int dirfd, const char *pathname, char *buf, size_t bufsiz);
+extern ssize_t (*orig_readlink_chk)(const char *path, char *buf, size_t len, size_t buflen);
+extern ssize_t (*orig_readlinkat_chk)(int dirfd, const char *pathname, char *buf, size_t len, size_t buflen);
 extern pid_t (*orig_fork)();
 extern pid_t (*orig_vfork)();
 extern int (*orig_open)(const char *pathname, int flags, ...);
@@ -55,6 +57,7 @@ extern int (*orig_setenv)(const char *name, const char *value, int overwrite);
 extern int (*orig_unsetenv)(const char *name);
 extern char* (*orig_dlerror)();
 extern char* (*orig_realpath)(const char *, char *);
+extern char* (*orig_realpath_chk)(const char *, char *, size_t);
 
 extern void *orig_sigaction;
 extern void *orig_signal;
@@ -100,8 +103,11 @@ char *dlerror_wrapper();
 
 ssize_t readlink_wrapper(const char *path, char *buf, size_t bufsiz);
 ssize_t readlinkat_wrapper(int dirfd, const char *pathname, char *buf, size_t bufsiz);
+ssize_t readlink_chk_wrapper(const char *path, char *buf, size_t len, size_t buflen);
+ssize_t readlinkat_chk_wrapper(int dirfd, const char *pathname, char *buf, size_t len, size_t buflen);
 
 char *spindle_realpath(const char *name, char *resolved);
+char *spindle_realpath_chk(const char *name, char *resolved, size_t resolvedlen);
 
 int int_spindle_open(const char *pathname, int flags, ...);
 FILE *int_spindle_fopen(const char *path, const char *opts);
